@@ -10,7 +10,11 @@ on:
       count:
         description: "How many videos this run (0 = all pending)"
         required: false
-        default: "2"
+        default: "0"
+      spread:
+        description: "Spread posts over N minutes (0 = post back to back)"
+        required: false
+        default: "180"
 
 permissions:
   contents: read
@@ -22,7 +26,7 @@ concurrency:
 jobs:
   post:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 200
     steps:
       - name: Install ffmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
@@ -31,7 +35,8 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          MAX_PER_RUN: ${{ github.event.inputs.count || '2' }}
+          MAX_PER_RUN: ${{ github.event.inputs.count || '0' }}
+          SPREAD_MINUTES: ${{ github.event.inputs.spread || '180' }}
           JITTER_MAX: ${{ github.event_name == 'schedule' && '240' || '0' }}
         run: |
           cat > /tmp/post.mjs <<'POSTJS'
@@ -53,9 +58,12 @@ jobs:
           const MODEL = (process.env.GEMINI_MODEL || '').trim();
           const MODELS = MODEL ? [MODEL] : ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
           const GEMINI_BASE = (process.env.GEMINI_BASE || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
+          const SPREAD_MIN = Math.max(0, Number(process.env.SPREAD_MINUTES || 0)); // spread all clips over this window
           const GAP = [20, 60];
           const JITTER = Math.max(0, Number(process.env.JITTER_MAX || 0));
           const INDEX_KEY = 'auto/posted-index.json';
+          // after a clip is posted, drop the original from `daily` so the bucket does not fill up
+          const AUTO_DELETE = String(process.env.AUTO_DELETE || '1') !== '0';
 
           const PERSONA_NAMES = ["Matteo Brooks","Amara Pereira","Shi Tinglan","Amelia Dubois","Theo Adeyemi","Ingrid Ferreira","Leila Tan","Hugo Wagner","Tiago Ferreira","Liam Okafor","Yuto Shimizu","Lin Wuqiu","Lucas Walsh","Jaehyun Jung","Amelia Volkov","Oliver Schmidt","Freya Almeida","Joao Girard","Vincent Bennett","Julien Rossi","Cao Yingzhen","Joao Ford","Jiwoo Kim","Nia Patel","Wang Qinghe","Mei Sasaki","Maya Walsh","Hua Yingzhen","Felix Novak","Su Yingchuan","Minjun Park","Mio Nakajima","Vincent Novak","Sora Takahashi","Alexei Bianchi","Liam Hartley","Eva Pereira","Haruto Nakamura","Hugo Meyer","Zhao Shutong","Kwame Moreau","Joao Wagner","Feng Qinghe","Samuel Girard","Yusuf Delgado","Nora Tan","Freya O'Connor","Haneul Choi","Ada Rostova","Yang Chuci","Yerin Kang","Doyun Cho","Kaito Ishikawa","Seoyeon Lee","Adam Kowalski","Yu Shutong","Pierre Walsh","Clara Bianchi","Dmitri Hartley","Wu Qiuchi","Samuel Silva","Dmitri Adeyemi","Devon Castro","Sofia Hayes","Adam Lim","Yui Kobayashi","Theo Tan","Diego Moreno","Vincent Castro","Zou Yinan","Julien Patel","Julia Khalil","Jonas Ferreira","Nikolai Coleman","Lena Bennett","Somin Yoon","Oliver Lim","Leon Bianchi","Eva Roux","Nicolas Rostova","Koharu Inoue","Saskia Dubois","Lars Marino","Andre Moreau","Anders Roux","Saskia Castro","Taeyang Jang","Chloe Delgado","Alexei Larsen","Eunji Lim","Ananya Novak","Henrik Pereira","Xu Mubai","Maya O'Connor · 2","Sun Wuqiu","Ingrid Pereira · 2","Liam Tan · 2","Hugo Morgan","Joao Larsen","Zhang Yichuan","Matteo Kowalski","Amelia Nilsson","Sun Wudao","Julien Novak","Li Yingzhen","He Shiyu","Zheng Changge","Marcus Nguyen","Elena Delgado","Amelia Moreno","Zou Qiuchi","Anders Mensah","Darius Vargas","Freya Berg","Leila Roux","Nadia Weber","Lucia Adeyemi","Zheng Chuci","Tao Zhaoyu","Samuel Roux","Noah Dubois","Lorenzo Wagner","Felix O'Connor","Hugo Larsen","Hugo Tan · 2","Maya Vargas · 2","Zou Mubai","Freya Ricci","Antoine Dubois","Saskia Tran","Yara Dubois","Chloe Brooks","Saskia Lim","Dou Yanru","Valeria Khalil","Ren Watanabe","Theo Hassan","Souta Ito","Riku Yamamoto","Cao Yanxi","Dmitri Dubois","Adam Rossi","Lorenzo Lindqvist","Julia Sharma","Zara Almeida","Ananya Girard","Zhao Qinghe","Chloe Tan","Joao Walsh","Maya Larsen","Yang Yanru","Elena Pereira","Zou Ziang","Daiki Ogawa","Tiago Tran","Jiang Shutong","Priya O'Connor","Darius Petrova","Vincent Rostova","Omar Larsen","Zhang Guizhou","Nicolas Santos","Wang Qinghuan","Sofia Marino","Kenta Abe","Yara Berg","Sofia Hartley","Shi Bailu","Diego Hartley","Zara Nguyen","Zhang Zhixia","Ingrid Vargas","Chen Shiguang","Camila Girard","Aoi Fujimoto","Julien Lindqvist","Valeria Costa","Henrik Almeida","Henrik Tran","Liam Patel","Chloe Novak","Kwame Iyer","Nora Weber","Amara Rostova · 2","Marcus Bennett","Mateo Volkov","Takumi Endo","Tiago Bianchi","Nadia Weber · 2","Hina Mori","Andre Patel","Nikolai Tan","Dmitri Vargas","Tao Shiyu","Ingrid Morgan","Nikolai Wagner","Zara Dubois","Yuna Kato","Camila Nwosu","Zhu Chuci","Clara Almeida","Diego Ford","Liam Wagner","Chen Mubai","Sofia Weber","Rafael Marino","Rania Marino","Xu Yuan","Shui Jiangwan","Felix Meyer","Kofi Adeyemi","Rin Matsuda","Adam Santos","Elena Volkov","Kofi Lindqvist","Sakura Ono","Nao Hasegawa","Anders Walsh · 2","Ingrid Roux","Zhang Yingzhen","Chen Qinghe","Elias Mensah","Aisha Patel","Yang Yingzhen","Han Qinghe","Xie Qinghe","Yusuf Silva","Mateo Rossi","Amelia Wagner","Shi Zhixia","Lorenzo Santos","Wu Nanqiao","Anders Fischer","Ada Mensah","Omar Rostova","Eva Silva","Rania Vance","Lucas Silva · 2","Freya Ferreira","Chen Shiyu","Andre Berg","Lars Volkov · 2","Leila Coleman","Zhou Bingwen","Lin Tinglan","Lorenzo Larsen","Dou Huaijin","Zheng Ziang"];
 
@@ -245,9 +253,13 @@ jobs:
           }
 
           function transcode(src, out) {
+            // keep it small: max 720p short side, stronger compression, audio capped low.
+            // a phone clip usually shrinks to a fifth of its original size with no visible loss on mobile.
             execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', src,
-              '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
-              '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out], { stdio: 'ignore' });
+              '-vf', "scale='if(gt(iw,ih),min(1280,iw),-2)':'if(gt(iw,ih),-2,min(1280,ih))'",
+              '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-maxrate', '2M', '-bufsize', '4M',
+              '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-ac', '1',
+              '-movflags', '+faststart', out], { stdio: 'ignore' });
           }
 
           async function postOne(item) {
@@ -301,6 +313,17 @@ jobs:
                 })
               });
               log('posted as', persona.nickname, '|', copy.title);
+
+              if (AUTO_DELETE) {
+                try {
+                  await api(`/storage/v1/object/${BUCKET}`, {
+                    method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ prefixes: [name] })
+                  });
+                  log('deleted original from', BUCKET + '/', name);
+                } catch (e) { log('could not delete original (kept):', String(e).slice(0, 120)); }
+              }
+
               await addComments(persona.id, copy.title, copy.caption);
               return true;
             } finally {
@@ -322,8 +345,26 @@ jobs:
             if (!pending.length) { log('nothing new to post'); return; }
 
             const queue = MAX > 0 ? pending.slice(0, MAX) : pending;
+
+            // one run can handle the whole batch: spread it evenly across the window (default off),
+            // so a single click is enough instead of needing a clock that fires every few minutes
+            let stepMs = 0;
+            if (SPREAD_MIN > 0 && queue.length > 1) {
+              stepMs = Math.min((SPREAD_MIN * 60000) / queue.length, 45 * 60000);
+              stepMs = Math.max(stepMs, 60000);
+              log('spreading', queue.length, 'clips over', Math.round((stepMs * (queue.length - 1)) / 60000), 'min');
+            }
+
             let done = 0;
-            for (const item of queue) {
+            for (let i = 0; i < queue.length; i++) {
+              if (i > 0) {
+                const ms = stepMs > 0
+                  ? Math.round(stepMs * (0.85 + Math.random() * 0.3))
+                  : (GAP[0] * 1000 + Math.random() * (GAP[1] - GAP[0]) * 1000);
+                log('next clip in', Math.round(ms / 60000), 'min');
+                await wait(ms);
+              }
+              const item = queue[i];
               try {
                 await postOne(item);
                 index.add(item.name);
@@ -332,7 +373,6 @@ jobs:
               } catch (e) {
                 log('failed', item.name, '->', String(e).slice(0, 200));
               }
-              if (done < queue.length) await wait(GAP[0] * 1000 + Math.random() * (GAP[1] - GAP[0]) * 1000);
             }
             log(`done, posted ${done} of ${queue.length}`);
           }
