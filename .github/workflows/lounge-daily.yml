@@ -1,0 +1,231 @@
+# Lounge daily video poster — one file, no other repo files needed.
+# Secrets required: SUPABASE_URL, SUPABASE_SERVICE_KEY, GEMINI_API_KEY
+name: lounge-daily-video
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: "How many videos to post right now"
+        required: false
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lounge-daily-video
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+      - name: Post video as a random member
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MAX_PER_RUN: ${{ github.event.inputs.count || '1' }}
+          JITTER_MAX: "1500"
+        run: |
+          cat > /tmp/post.mjs <<'POSTJS'
+          // Daily video poster for the lounge: takes one (or more) videos from the `daily` bucket,
+          // asks Gemini what is in them, writes an English title + caption, posts as a random persona,
+          // then moves the file to `posted/` so it is never posted twice.
+          import { execFileSync } from 'node:child_process';
+          import fs from 'node:fs';
+          import os from 'node:os';
+          import path from 'node:path';
+          import crypto from 'node:crypto';
+
+          const SB = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+          const KEY = process.env.SUPABASE_SERVICE_KEY || '';
+          const GK = process.env.GEMINI_API_KEY || '';
+          const BUCKET = process.env.DAILY_BUCKET || 'daily';
+          const MAX = Math.max(1, Number(process.env.MAX_PER_RUN || 1));
+          const MODEL = (process.env.GEMINI_MODEL || '').trim();
+          const MODELS = MODEL ? [MODEL] : ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+          const GEMINI_BASE = (process.env.GEMINI_BASE || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
+          const GAP = [45, 150];
+          const JITTER = Math.max(0, Number(process.env.JITTER_MAX || 0));
+
+          const PERSONA_NAMES = ["Matteo Brooks","Amara Pereira","Shi Tinglan","Amelia Dubois","Theo Adeyemi","Ingrid Ferreira","Leila Tan","Hugo Wagner","Tiago Ferreira","Liam Okafor","Yuto Shimizu","Lin Wuqiu","Lucas Walsh","Jaehyun Jung","Amelia Volkov","Oliver Schmidt","Freya Almeida","Joao Girard","Vincent Bennett","Julien Rossi","Cao Yingzhen","Joao Ford","Jiwoo Kim","Nia Patel","Wang Qinghe","Mei Sasaki","Maya Walsh","Hua Yingzhen","Felix Novak","Su Yingchuan","Minjun Park","Mio Nakajima","Vincent Novak","Sora Takahashi","Alexei Bianchi","Liam Hartley","Eva Pereira","Haruto Nakamura","Hugo Meyer","Zhao Shutong","Kwame Moreau","Joao Wagner","Feng Qinghe","Samuel Girard","Yusuf Delgado","Nora Tan","Freya O'Connor","Haneul Choi","Ada Rostova","Yang Chuci","Yerin Kang","Doyun Cho","Kaito Ishikawa","Seoyeon Lee","Adam Kowalski","Yu Shutong","Pierre Walsh","Clara Bianchi","Dmitri Hartley","Wu Qiuchi","Samuel Silva","Dmitri Adeyemi","Devon Castro","Sofia Hayes","Adam Lim","Yui Kobayashi","Theo Tan","Diego Moreno","Vincent Castro","Zou Yinan","Julien Patel","Julia Khalil","Jonas Ferreira","Nikolai Coleman","Lena Bennett","Somin Yoon","Oliver Lim","Leon Bianchi","Eva Roux","Nicolas Rostova","Koharu Inoue","Saskia Dubois","Lars Marino","Andre Moreau","Anders Roux","Saskia Castro","Taeyang Jang","Chloe Delgado","Alexei Larsen","Eunji Lim","Ananya Novak","Henrik Pereira","Xu Mubai","Maya O'Connor · 2","Sun Wuqiu","Ingrid Pereira · 2","Liam Tan · 2","Hugo Morgan","Joao Larsen","Zhang Yichuan","Matteo Kowalski","Amelia Nilsson","Sun Wudao","Julien Novak","Li Yingzhen","He Shiyu","Zheng Changge","Marcus Nguyen","Elena Delgado","Amelia Moreno","Zou Qiuchi","Anders Mensah","Darius Vargas","Freya Berg","Leila Roux","Nadia Weber","Lucia Adeyemi","Zheng Chuci","Tao Zhaoyu","Samuel Roux","Noah Dubois","Lorenzo Wagner","Felix O'Connor","Hugo Larsen","Hugo Tan · 2","Maya Vargas · 2","Zou Mubai","Freya Ricci","Antoine Dubois","Saskia Tran","Yara Dubois","Chloe Brooks","Saskia Lim","Dou Yanru","Valeria Khalil","Ren Watanabe","Theo Hassan","Souta Ito","Riku Yamamoto","Cao Yanxi","Dmitri Dubois","Adam Rossi","Lorenzo Lindqvist","Julia Sharma","Zara Almeida","Ananya Girard","Zhao Qinghe","Chloe Tan","Joao Walsh","Maya Larsen","Yang Yanru","Elena Pereira","Zou Ziang","Daiki Ogawa","Tiago Tran","Jiang Shutong","Priya O'Connor","Darius Petrova","Vincent Rostova","Omar Larsen","Zhang Guizhou","Nicolas Santos","Wang Qinghuan","Sofia Marino","Kenta Abe","Yara Berg","Sofia Hartley","Shi Bailu","Diego Hartley","Zara Nguyen","Zhang Zhixia","Ingrid Vargas","Chen Shiguang","Camila Girard","Aoi Fujimoto","Julien Lindqvist","Valeria Costa","Henrik Almeida","Henrik Tran","Liam Patel","Chloe Novak","Kwame Iyer","Nora Weber","Amara Rostova · 2","Marcus Bennett","Mateo Volkov","Takumi Endo","Tiago Bianchi","Nadia Weber · 2","Hina Mori","Andre Patel","Nikolai Tan","Dmitri Vargas","Tao Shiyu","Ingrid Morgan","Nikolai Wagner","Zara Dubois","Yuna Kato","Camila Nwosu","Zhu Chuci","Clara Almeida","Diego Ford","Liam Wagner","Chen Mubai","Sofia Weber","Rafael Marino","Rania Marino","Xu Yuan","Shui Jiangwan","Felix Meyer","Kofi Adeyemi","Rin Matsuda","Adam Santos","Elena Volkov","Kofi Lindqvist","Sakura Ono","Nao Hasegawa","Anders Walsh · 2","Ingrid Roux","Zhang Yingzhen","Chen Qinghe","Elias Mensah","Aisha Patel","Yang Yingzhen","Han Qinghe","Xie Qinghe","Yusuf Silva","Mateo Rossi","Amelia Wagner","Shi Zhixia","Lorenzo Santos","Wu Nanqiao","Anders Fischer","Ada Mensah","Omar Rostova","Eva Silva","Rania Vance","Lucas Silva · 2","Freya Ferreira","Chen Shiyu","Andre Berg","Lars Volkov · 2","Leila Coleman","Zhou Bingwen","Lin Tinglan","Lorenzo Larsen","Dou Huaijin","Zheng Ziang"];
+
+          if (!SB || !KEY) { console.error('missing SUPABASE_URL / SUPABASE_SERVICE_KEY'); process.exit(1); }
+          if (!GK) { console.error('missing GEMINI_API_KEY'); process.exit(1); }
+
+          const H = { apikey: KEY, Authorization: 'Bearer ' + KEY };
+          const VIDEO_RE = /\.(mp4|mov|m4v|webm|ogg|ogv)$/i;
+          const log = (...a) => console.log('[post]', ...a);
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          async function api(p, init = {}) {
+            const res = await fetch(SB + p, { ...init, headers: { ...H, ...(init.headers || {}) } });
+            const text = await res.text();
+            if (!res.ok) throw new Error(`${init.method || 'GET'} ${p} -> ${res.status} ${text.slice(0, 240)}`);
+            if (!text) return null;
+            try { return JSON.parse(text); } catch { return text; }
+          }
+
+          async function listPending() {
+            const items = await api(`/storage/v1/object/list/${BUCKET}`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ prefix: '', limit: 200, offset: 0, sortBy: { column: 'name', order: 'asc' } })
+            });
+            return (items || []).filter((o) => o && o.id && o.name && VIDEO_RE.test(o.name) && !o.name.startsWith('posted/'));
+          }
+
+          const enc = (s) => s.split('/').map(encodeURIComponent).join('/');
+
+          async function download(name, dest) {
+            const res = await fetch(`${SB}/storage/v1/object/public/${BUCKET}/${enc(name)}`);
+            if (!res.ok) throw new Error('download ' + res.status);
+            fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+          }
+
+          function probeDuration(file) {
+            try {
+              const out = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file]).toString().trim();
+              return Number(out) || 0;
+            } catch { return 0; }
+          }
+
+          function frame(file, at, out) {
+            execFileSync('ffmpeg', ['-y', '-ss', String(at), '-i', file, '-frames:v', '1', '-vf', 'scale=720:-2', out], { stdio: 'ignore' });
+          }
+
+          const mmss = (sec) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}`;
+
+          async function describe(frames) {
+            const parts = [{
+              text: 'You are a member of a casual creative lounge, posting a short video you shot yourself. ' +
+                'Look at these frames and answer with JSON only, no markdown:\n' +
+                '{"title": "...", "caption": "..."}\n' +
+                'title: 3 to 6 plain English words, sentence case, specific about what is in the shot, no clickbait, no emoji, no hashtags.\n' +
+                'caption: 1 or 2 short English sentences in first person, casual and observant, like a note to friends. ' +
+                'No marketing tone, no emoji, no hashtags, do not mention that this is AI generated.'
+            }];
+            for (const f of frames) parts.push({ inline_data: { mime_type: 'image/jpeg', data: fs.readFileSync(f).toString('base64') } });
+            let lastErr = null;
+            for (const model of MODELS) {
+              try {
+                const payload = JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { temperature: 1.0, responseMimeType: 'application/json' } });
+                let res = await fetch(`${GEMINI_BASE}/models/${model}:generateContent`, {
+                  method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GK }, body: payload
+                });
+                if (res.status === 401 || res.status === 403 || res.status === 400) {
+                  res = await fetch(`${GEMINI_BASE}/models/${model}:generateContent?key=${GK}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload
+                  });
+                }
+                const raw = await res.text();
+                if (!res.ok) throw new Error(model + ' -> ' + res.status + ' ' + raw.slice(0, 160));
+                const j = JSON.parse(raw);
+                const txt = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+                const parsed = JSON.parse(txt.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim());
+                const title = String(parsed.title || '').trim().slice(0, 90);
+                const caption = String(parsed.caption || '').trim().slice(0, 260);
+                if (!title) throw new Error(model + ' -> empty title');
+                log('model used:', model);
+                return { title, caption };
+              } catch (e) {
+                lastErr = e;
+                log('model failed, trying next:', String(e).slice(0, 140));
+              }
+            }
+            throw lastErr || new Error('all gemini models failed');
+          }
+
+          async function uploadCover(file) {
+            const key = `auto/${Date.now()}-${crypto.randomBytes(4).toString('hex')}.jpg`;
+            const res = await fetch(`${SB}/storage/v1/object/videos/${enc(key)}`, {
+              method: 'POST',
+              headers: { ...H, 'Content-Type': 'image/jpeg', 'x-upsert': 'true' },
+              body: fs.readFileSync(file)
+            });
+            if (!res.ok) throw new Error('cover upload ' + res.status + ' ' + (await res.text()).slice(0, 160));
+            return `${SB}/storage/v1/object/public/videos/${enc(key)}`;
+          }
+
+          let personaPool = null;
+          async function pickPersona() {
+            if (!personaPool) {
+              const rows = await api('/rest/v1/profiles?select=id,nickname&limit=1000');
+              const want = new Set(PERSONA_NAMES.map((n) => n.toLowerCase()));
+              personaPool = (rows || []).filter((r) => want.has(String(r.nickname || '').toLowerCase()));
+              log('persona pool:', personaPool.length);
+            }
+            if (!personaPool.length) throw new Error('no persona profiles found - run setup/create-personas.mjs first');
+            return personaPool[Math.floor(Math.random() * personaPool.length)];
+          }
+
+          async function postOne(item, dir) {
+            const name = item.name;
+            const local = path.join(dir, 'clip' + path.extname(name || '.mp4'));
+            log('downloading', name);
+            await download(name, local);
+            const dur = probeDuration(local);
+            if (!dur) throw new Error('cannot read video duration');
+
+            const marks = [0.15, 0.45, 0.75].map((f) => Math.max(0.4, dur * f));
+            const frames = marks.map((t, i) => { const f = path.join(dir, `f${i}.jpg`); frame(local, t, f); return f; });
+            const coverFile = path.join(dir, 'cover.jpg');
+            frame(local, Math.max(0.5, dur * 0.3), coverFile);
+
+            log('asking gemini about', name);
+            let copy;
+            try { copy = await describe(frames); } catch (e) { log('gemini failed, fallback copy:', String(e).slice(0, 160)); copy = { title: 'A short clip from today', caption: 'Shot this on the way home. Nothing staged, just how the light was.' }; }
+
+            const cover = await uploadCover(coverFile);
+            const persona = await pickPersona();
+            const videoUrl = `${SB}/storage/v1/object/public/${BUCKET}/${enc(name)}`;
+
+            await api('/rest/v1/messages', {
+              method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+              body: JSON.stringify({
+                user_id: persona.id, kind: 'video', body: '', video_url: videoUrl,
+                video_title: copy.title, video_caption: copy.caption,
+                video_duration: mmss(dur), poster_url: cover
+              })
+            });
+            log('posted as', persona.nickname, '|', copy.title);
+
+            await api('/storage/v1/object/move', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ bucketId: BUCKET, sourceKey: name, destinationKey: 'posted/' + name })
+            });
+            log('moved to posted/', name);
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
+
+          if (JITTER > 0) {
+            const ms = Math.floor(Math.random() * JITTER * 1000);
+            log(`waiting ${Math.round(ms / 60000)} min before posting (human-like jitter)`);
+            await wait(ms);
+          }
+
+          const pending = await listPending();
+          log(`pending videos: ${pending.length}`);
+          if (!pending.length) { log('nothing to post today'); process.exit(0); }
+
+          let done = 0;
+          for (const item of pending.slice(0, MAX)) {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clip-'));
+            try {
+              await postOne(item, dir);
+              done += 1;
+            } catch (e) {
+              log('FAILED', item.name, String(e).slice(0, 300));
+              fs.rmSync(dir, { recursive: true, force: true });
+            }
+            if (done < MAX) await wait(GAP[0] * 1000 + Math.random() * (GAP[1] - GAP[0]) * 1000);
+          }
+          log(`done, posted ${done}`);
+POSTJS
+          node /tmp/post.mjs
