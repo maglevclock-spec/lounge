@@ -91,7 +91,7 @@ jobs:
           async function uploadObject(bucket, key, file, mime) {
             const res = await fetch(`${SB}/storage/v1/object/${bucket}/${enc(key)}`, {
               method: 'POST',
-              headers: { ...H, 'Content-Type': mime, 'x-upsert': 'true' },
+              headers: { ...H, 'Content-Type': mime, 'x-upsert': 'true', 'cache-control': 'max-age=31536000' },
               body: fs.readFileSync(file)
             });
             if (!res.ok) throw new Error(`${bucket} upload ${res.status} ${(await res.text()).slice(0, 160)}`);
@@ -257,12 +257,13 @@ jobs:
           }
 
           function transcode(src, out) {
-            // keep it small: max 720p short side, stronger compression, audio capped low.
-            // a phone clip usually shrinks to a fifth of its original size with no visible loss on mobile.
+            // 最保守的兼容档：Constrained Baseline / 720p / 30fps 恒定帧率 / 标准 AAC 立体声。
+            // 这个配方在任何手机浏览器（含 iOS Safari、微信 X5 内核）上都能出画面。
             execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', src,
-              '-vf', "scale='if(gt(iw,ih),min(1280,iw),-2)':'if(gt(iw,ih),-2,min(1280,ih))'",
-              '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-maxrate', '2M', '-bufsize', '4M',
-              '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-ac', '1',
+              '-vf', "scale='if(gt(iw,ih),min(720,iw),-2)':'if(gt(iw,ih),-2,min(720,ih))'",
+              '-c:v', 'libx264', '-profile:v', 'baseline', '-level', '3.1',
+              '-pix_fmt', 'yuv420p', '-r', '30', '-g', '60', '-crf', '24', '-preset', 'veryfast',
+              '-c:a', 'aac', '-b:a', '96k', '-ac', '2',
               '-movflags', '+faststart', out], { stdio: 'ignore' });
           }
 
