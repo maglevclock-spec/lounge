@@ -1237,6 +1237,21 @@
       others.forEach((u) => { u.online = onlineIds.has(u.id); });
 
       let fakeUsers = others;
+
+      // Bot accounts never actually sign in, so give them a rotating presence instead of a
+      // permanent "offline": the pattern re-shuffles every 10 minutes and stays consistent
+      // for every visitor inside that window. Real humans are unaffected.
+      const BOT_NAME_SET = new Set(others.map((u) => String(u.name || '').trim().toLowerCase()));
+      const isBotName = (n) => BOT_NAME_SET.has(String(n || '').trim().toLowerCase());
+      const presenceBucket = () => Math.floor(Date.now() / 600000);
+      function simulatedOnline(uid, name) {
+        if (!isBotName(name)) return false;
+        let h = 2166136261;
+        const src = String(uid) + '#' + presenceBucket();
+        for (let i = 0; i < src.length; i++) { h ^= src.charCodeAt(i); h = Math.imul(h, 16777619); }
+        return ((h >>> 0) % 100) < 40;
+      }
+
       // Real accounts win over the generated roster: same name = same person, no duplicates
       function syncFakeUsers() {
         const names = new Set((realProfiles || []).map((p) => String(p.name || '').trim().toLowerCase()));
@@ -2106,7 +2121,11 @@
       let pollBusy = false;
       let profileSig = '';
 
-      function isOnlineUid(uid) { return realOnlineIds.has(uid) || hbOnlineIds.has(uid); }
+      function isOnlineUid(uid) {
+        if (realOnlineIds.has(uid) || hbOnlineIds.has(uid)) return true;
+        const p = realProfiles.find((x) => x.uuid === uid);
+        return p ? simulatedOnline(uid, p.name) : false;
+      }
       let rtChannel = null;
       let presenceReady = false;
       let knownMsgIds = new Set();
@@ -2615,7 +2634,7 @@
           if (error || !data) return;
           const nowMs = Date.now();
           hbOnlineIds = new Set(data.filter((p) => p.last_seen && (nowMs - new Date(p.last_seen).getTime() < 75000)).map((p) => p.id));
-          const sig = data.map((p) => p.id + ':' + (p.nickname || '') + ':' + (p.muted ? 1 : 0)).join('|');
+          const sig = data.map((p) => p.id + ':' + (p.nickname || '') + ':' + (p.muted ? 1 : 0)).join('|') + '@' + presenceBucket();
           const onlineSig = Array.from(hbOnlineIds).sort().join(',');
           realProfiles = data.map(profileRowToUser);
           syncFakeUsers();
