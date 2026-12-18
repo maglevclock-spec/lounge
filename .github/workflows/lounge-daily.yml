@@ -227,5 +227,5 @@ jobs:
             if (done < MAX) await wait(GAP[0] * 1000 + Math.random() * (GAP[1] - GAP[0]) * 1000);
           }
           log(`done, posted ${done}`);
-POSTJS
+          POSTJS
           node /tmp/post.mjs
