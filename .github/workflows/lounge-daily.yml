@@ -172,6 +172,66 @@ jobs:
             throw lastErr || new Error('all gemini models failed');
           }
 
+          const COMMENT_FALLBACK = [
+            'this is so calm, love it',
+            'wait where was this shot?',
+            'the light in this one is unreal',
+            'ok this made me stop scrolling',
+            'nice, feels like a sunday',
+            'how did you even catch that moment',
+            'okay this is my favourite today',
+            'quietly obsessed with this clip'
+          ];
+
+          async function writeComment(title, caption) {
+            const prompt = 'You are a member of a casual creative lounge chat. Someone just posted a short video. ' +
+              'Their title: "' + title + '". Their caption: "' + caption + '".\n' +
+              'Write ONE short comment as a friend dropping into the chat. Answer with JSON only: {"comment": "..."}\n' +
+              'Rules: under 12 words, casual spoken English, lowercase is fine, react to what they said, ' +
+              'sometimes ask a small question, no emoji, no hashtags, no marketing tone, never mention AI.';
+            for (const model of MODELS) {
+              try {
+                const payload = JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 1.1, responseMimeType: 'application/json' } });
+                let res = await fetch(`${GEMINI_BASE}/models/${model}:generateContent`, {
+                  method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GK }, body: payload
+                });
+                if (res.status === 401 || res.status === 403 || res.status === 400) {
+                  res = await fetch(`${GEMINI_BASE}/models/${model}:generateContent?key=${GK}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload
+                  });
+                }
+                if (!res.ok) continue;
+                const j = await res.json();
+                const txt = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+                let out = '';
+                try { out = String(JSON.parse(txt.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()).comment || '').trim(); }
+                catch { out = txt.replace(/^[{\s"]+|["}\s]+$/g, '').slice(0, 90); }
+                out = out.replace(/\s+/g, ' ').trim();
+                if (out.length >= 3) return out.slice(0, 90);
+              } catch (e) { /* try next model */ }
+            }
+            return COMMENT_FALLBACK[Math.floor(Math.random() * COMMENT_FALLBACK.length)];
+          }
+
+          async function addComments(postedBy, title, caption) {
+            // not every clip gets a reply: about half get one, a fifth get two, the rest none
+            const r = Math.random();
+            const count = r < 0.2 ? 2 : (r < 0.55 ? 1 : 0);
+            for (let i = 0; i < count; i++) {
+              try {
+                const who = await pickPersona();
+                if (who.id === postedBy) continue;
+                const body = await writeComment(title, caption);
+                await api('/rest/v1/messages', {
+                  method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+                  body: JSON.stringify({ user_id: who.id, kind: 'text', body })
+                });
+                log('comment by', who.nickname, '|', body);
+                if (i === 0 && count > 1) await wait(4000 + Math.random() * 8000);
+              } catch (e) { log('comment failed:', String(e).slice(0, 120)); }
+            }
+          }
+
           let personaPool = null;
           async function pickPersona() {
             if (!personaPool) {
@@ -241,6 +301,7 @@ jobs:
                 })
               });
               log('posted as', persona.nickname, '|', copy.title);
+              await addComments(persona.id, copy.title, copy.caption);
               return true;
             } finally {
               fs.rmSync(dir, { recursive: true, force: true });
