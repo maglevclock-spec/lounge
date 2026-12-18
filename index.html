@@ -304,6 +304,12 @@
             </button>
           </div>
         </div>
+          <div id="admin-row" class="mt-gutter-xs" hidden>
+            <button type="button" id="btn-reset-all-devices" title="Unbind every account from its device" class="w-full flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-secondary-container border border-light-outline-variant text-light-on-secondary-container hover:opacity-90 font-label text-label-md cursor-pointer transition-opacity duration-state-change">
+              <span class="material-symbols-outlined text-[16px]">devices_off</span>
+              <span data-design-text-token="label-md">Reset all devices</span>
+            </button>
+          </div>
         <p id="my-bar-bio" class="text-body-sm text-light-on-surface-variant text-pretty" data-design-text-token="body-sm">I explore warm, human product design and shoot city cycling clips on the side.</p>
         <div class="flex items-center justify-between text-body-sm text-light-on-surface-variant">
           <div class="flex items-center gap-gutter-md">
@@ -588,6 +594,9 @@
     </header>
     <div class="p-gutter-lg">
       <div id="switch-account-list" class="flex flex-col gap-gutter-xs overflow-y-auto" style="max-height:52vh"></div>
+      <div id="sw-admin-reset" class="pt-gutter-sm border-t border-light-outline-variant" hidden>
+        <button type="button" id="btn-reset-all-devices-m" class="text-body-sm text-light-primary hover:underline cursor-pointer" title="Unbind every account from its device">Reset all devices (admin)</button>
+      </div>
       <p id="switch-account-empty" hidden class="text-center text-body-sm text-light-on-surface-variant py-gutter-lg">No saved accounts on this device yet. Log in with an account and it will show up here.</p>
     </div>
     <footer class="px-gutter-xl pb-gutter-xl pt-gutter-md border-t border-light-outline-variant flex items-center justify-between gap-gutter-md">
@@ -1227,7 +1236,13 @@
       const onlineIds = new Set(shuffle(others.slice(), Math.random).slice(0, fakeOnlineTarget).map((u) => u.id));
       others.forEach((u) => { u.online = onlineIds.has(u.id); });
 
-      const fakeUsers = others;
+      let fakeUsers = others;
+      // Real accounts win over the generated roster: same name = same person, no duplicates
+      function syncFakeUsers() {
+        const names = new Set((realProfiles || []).map((p) => String(p.name || '').trim().toLowerCase()));
+        fakeUsers = names.size ? others.filter((u) => !names.has(u.name.trim().toLowerCase())) : others.slice();
+        users = (realProfiles || []).concat(fakeUsers);
+      }
       let users = others.slice();   // fake roster + real accounts (added after sign-in)
 
       const memberListEl = document.getElementById('member-list');
@@ -2085,6 +2100,13 @@
       let activeAdminTarget = null;   // member currently open in the profile modal (for admin buttons)
       let realProfiles = [];          // real accounts, shaped like roster entries
       let realOnlineIds = new Set();  // auth ids currently present in the realtime channel
+      let hbOnlineIds = new Set();    // fallback: accounts whose heartbeat (last_seen) is fresh
+      let newestTs = null;            // newest message time we already have on screen
+      let pollTimer = null;
+      let pollBusy = false;
+      let profileSig = '';
+
+      function isOnlineUid(uid) { return realOnlineIds.has(uid) || hbOnlineIds.has(uid); }
       let rtChannel = null;
       let presenceReady = false;
       let knownMsgIds = new Set();
@@ -2178,7 +2200,7 @@
           videos: 0,
           friends: 0,
           joined: joined,
-          online: realOnlineIds.has(p.id),
+          online: isOnlineUid(p.id),
           isReal: true,
           isAdmin: !!p.is_admin,
           muted: !!p.muted
@@ -2188,7 +2210,7 @@
       function realAuthor(uid) {
         const p = realProfiles.find((x) => x.uuid === uid);
         if (p) return p;
-        return { id: 'r:' + uid, uuid: uid, name: 'Member', city: '—', country: 'CN', role: '', bio: '', tags: [], videos: 0, friends: 0, joined: '', online: realOnlineIds.has(uid), isReal: true };
+        return { id: 'r:' + uid, uuid: uid, name: 'Member', city: '—', country: 'CN', role: '', bio: '', tags: [], videos: 0, friends: 0, joined: '', online: isOnlineUid(uid), isReal: true };
       }
 
       // ----- message cards for real (online) posts -----
@@ -2197,7 +2219,7 @@
         const deleted = !!m.deleted;
         let u;
         if (mine && myProfileRow) {
-          u = { id: 'r:' + myProfileRow.id, uuid: myProfileRow.id, name: myProfileRow.nickname || 'Member', city: myProfileRow.city || '—', country: myProfileRow.country || 'CN', role: myProfileRow.role || '', online: realOnlineIds.has(myProfileRow.id) };
+          u = { id: 'r:' + myProfileRow.id, uuid: myProfileRow.id, name: myProfileRow.nickname || 'Member', city: myProfileRow.city || '—', country: myProfileRow.country || 'CN', role: myProfileRow.role || '', online: isOnlineUid(myProfileRow.id) };
         } else {
           u = realAuthor(m.user_id);
         }
@@ -2271,7 +2293,7 @@
       function paintOnlineStates() {
         document.querySelectorAll('#local-feed [data-msg-id]').forEach((el) => {
           const uid = el.dataset.puid;
-          const online = realOnlineIds.has(uid);
+          const online = isOnlineUid(uid);
           const mineNow = !!(authedUser && uid === authedUser.id);
           const av = el.querySelector('.pav');
           const dot = el.querySelector('.pdot');
@@ -2293,6 +2315,14 @@
         box.appendChild(el);
       }
 
+      let feedLastDay = '';
+      function daySeparator(ts) {
+        const div = document.createElement('div');
+        div.className = 'day-sep flex items-center gap-gutter-md my-gutter-xs';
+        div.innerHTML = '<div class="flex-1 h-px bg-light-outline-variant"></div><span class="font-mono text-mono-sm text-light-on-surface-variant px-gutter-sm">' + escHtml(prettyDay(ts)) + '</span><div class="flex-1 h-px bg-light-outline-variant"></div>';
+        return div;
+      }
+
       function appendHistory(rows, prepend) {
         const box = document.getElementById('local-feed');
         if (!box) return;
@@ -2302,10 +2332,7 @@
           const day = new Date(m.created_at).toDateString();
           if (day !== lastDay) {
             lastDay = day;
-            const div = document.createElement('div');
-            div.className = 'day-sep flex items-center gap-gutter-md my-gutter-xs';
-            div.innerHTML = '<div class="flex-1 h-px bg-light-outline-variant"></div><span class="font-mono text-mono-sm text-light-on-surface-variant px-gutter-sm">' + escHtml(prettyDay(m.created_at)) + '</span><div class="flex-1 h-px bg-light-outline-variant"></div>';
-            frag.appendChild(div);
+            frag.appendChild(daySeparator(m.created_at));
           }
           frag.appendChild(buildRemoteCard(m));
         });
@@ -2314,6 +2341,7 @@
           if (btn && btn.parentNode) btn.parentNode.insertBefore(frag, btn); else box.insertBefore(frag, box.firstChild);
         } else {
           box.appendChild(frag);
+          if (lastDay) feedLastDay = lastDay;
         }
       }
 
@@ -2326,7 +2354,7 @@
         const box = document.getElementById('local-feed');
         if (!box) return;
         box.innerHTML = '';
-        knownMsgIds = new Set(); msgCache = new Map(); oldestLoadedTs = null; noMoreHistory = false;
+        knownMsgIds = new Set(); msgCache = new Map(); oldestLoadedTs = null; noMoreHistory = false; feedLastDay = '';
         const btn = document.createElement('button');
         btn.type = 'button'; btn.id = 'btn-load-earlier';
         btn.className = 'px-gutter-lg py-gutter-xs rounded-full border border-light-outline-variant text-light-on-surface-variant font-label text-label-md cursor-pointer';
@@ -2338,7 +2366,10 @@
         if (error) { toast('Could not load messages: ' + error.message); return; }
         const rows = (data || []).slice().reverse();
         rows.forEach((m) => { knownMsgIds.add(m.id); msgCache.set(m.id, m); });
-        if (rows.length) oldestLoadedTs = rows[0].created_at;
+        if (rows.length) {
+          oldestLoadedTs = rows[0].created_at;
+          newestTs = rows[rows.length - 1].created_at;
+        }
         if (rows.length < MSG_PAGE) noMoreHistory = true;
         appendHistory(rows, false);
         if (noMoreHistory) hideLoadEarlier();
@@ -2369,10 +2400,14 @@
 
       function onMessageInsert(m) {
         if (!m || knownMsgIds.has(m.id)) return;
+        if (!newestTs || m.created_at > newestTs) newestTs = m.created_at;
         knownMsgIds.add(m.id);
         msgCache.set(m.id, m);
         const box = document.getElementById('local-feed');
         if (!box) return;
+        const day = new Date(m.created_at).toDateString();
+        if (feedLastDay && day !== feedLastDay) { box.appendChild(daySeparator(m.created_at)); feedLastDay = day; }
+        else if (!feedLastDay) feedLastDay = day;
         box.appendChild(buildRemoteCard(m));
         if (chatFeed.scrollHeight - chatFeed.scrollTop - chatFeed.clientHeight < 320) chatFeed.scrollTop = chatFeed.scrollHeight;
       }
@@ -2422,27 +2457,40 @@
         const { data, error } = await sb.from('profiles').select('*').eq('completed', true).order('created_at', { ascending: true });
         if (error) { toast('Could not load members: ' + error.message); return; }
         realProfiles = (data || []).map(profileRowToUser);
-        users = realProfiles.concat(fakeUsers);
+        syncFakeUsers();
       }
 
       function onProfileChange(payload) {
         if (!payload || !payload.new) return;
         const row = payload.new;
-        if (authedUser && row.id === authedUser.id) {
-          myProfileRow = Object.assign({}, myProfileRow || {}, row);
-          applyMuteUi();
-          try { saveSwAccount(authedUser, authSession, myProfileRow); } catch (e) {}
+        const isMe = !!(authedUser && row.id === authedUser.id);
+        if (isMe) {
+          const prev = myProfileRow || {};
+          const changed = prev.nickname !== row.nickname || prev.city !== row.city || prev.role !== row.role
+            || (prev.bio || '') !== (row.bio || '') || !!prev.completed !== !!row.completed
+            || prev.country !== row.country || !!prev.muted !== !!row.muted;
+          myProfileRow = Object.assign({}, prev, row);
+          if (changed) {
+            applyMuteUi();
+            updateAdminUi();
+            try { saveSwAccount(authedUser, authSession, myProfileRow); } catch (e) {}
+          }
         }
         const idx = realProfiles.findIndex((p) => p.uuid === row.id);
+        const prevRow = idx >= 0 ? realProfiles[idx] : null;
+        const visualChange = !prevRow || prevRow.name !== (row.nickname || 'Member') || prevRow.city !== (row.city || '—')
+          || prevRow.role !== (row.role || '') || prevRow.muted !== !!row.muted || prevRow.isAdmin !== !!row.is_admin;
         if (row.completed) {
           const u = profileRowToUser(row);
           if (idx >= 0) realProfiles[idx] = u; else realProfiles.push(u);
         } else if (idx >= 0) {
           realProfiles.splice(idx, 1);
         }
-        users = realProfiles.concat(fakeUsers);
-        renderMembers();
-        updateCounts();
+        syncFakeUsers();
+        if (visualChange || !row.completed) {
+          renderMembers();
+          updateCounts();
+        }
         paintOnlineStates();
       }
 
@@ -2488,7 +2536,7 @@
         Object.keys(st).forEach((k) => { (st[k] || []).forEach((meta) => { if (meta && meta.user_id) next.add(meta.user_id); }); });
         const prev = realOnlineIds;
         realOnlineIds = next;
-        realProfiles.forEach((p) => { p.online = next.has(p.uuid); });
+        realProfiles.forEach((p) => { p.online = isOnlineUid(p.uuid); });
         paintOnlineStates();
         renderMembers();
         updateCounts();
@@ -2499,7 +2547,13 @@
         }
       }
 
-      function subscribeRealtime() {
+      async function subscribeRealtime() {
+        if (!authedUser) return;
+        try {
+          const s0 = await sb.auth.getSession();
+          const tk = s0 && s0.data && s0.data.session ? s0.data.session.access_token : null;
+          if (tk && sb.realtime && typeof sb.realtime.setAuth === 'function') sb.realtime.setAuth(tk);
+        } catch (e) {}
         if (!authedUser) return;
         if (rtChannel) { try { sb.removeChannel(rtChannel); } catch (e) {} rtChannel = null; }
         presenceReady = false;
@@ -2519,12 +2573,87 @@
           });
       }
 
+      // ----- Fallback polling: works even when realtime is blocked by a network -----
+      let lastBeat = 0;
+      async function beat() {
+        if (!authedUser) return;
+        const now = Date.now();
+        if (now - lastBeat < 15000) return;
+        lastBeat = now;
+        try { await sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', authedUser.id); } catch (e) {}
+      }
+
+      async function pollMessages() {
+        if (!authedUser || pollBusy || !newestTs) return;
+        pollBusy = true;
+        try {
+          const { data, error } = await sb.from('messages').select('*').gt('created_at', newestTs).order('created_at', { ascending: true }).limit(60);
+          if (!error && data && data.length) data.forEach((m) => onMessageInsert(m));
+        } catch (e) {}
+        pollBusy = false;
+      }
+
+      async function pollMisc() {
+        if (!authedUser) return;
+        try {
+          const a = await sb.from('announcements').select('text').eq('id', 1).maybeSingle();
+          if (!a.error) applyAnnouncement(a.data);
+        } catch (e) {}
+        try {
+          const me = await sb.from('profiles').select('*').eq('id', authedUser.id).maybeSingle();
+          if (!me.error && me.data) {
+            myProfileRow = Object.assign({}, myProfileRow || {}, me.data);
+            applyMuteUi();
+          }
+        } catch (e) {}
+      }
+
+      async function pollProfiles() {
+        if (!authedUser) return;
+        try {
+          const { data, error } = await sb.from('profiles').select('*').eq('completed', true).order('created_at', { ascending: true });
+          if (error || !data) return;
+          const nowMs = Date.now();
+          hbOnlineIds = new Set(data.filter((p) => p.last_seen && (nowMs - new Date(p.last_seen).getTime() < 75000)).map((p) => p.id));
+          const sig = data.map((p) => p.id + ':' + (p.nickname || '') + ':' + (p.muted ? 1 : 0)).join('|');
+          const onlineSig = Array.from(hbOnlineIds).sort().join(',');
+          realProfiles = data.map(profileRowToUser);
+          syncFakeUsers();
+          if (sig + '#' + onlineSig !== profileSig) {
+            profileSig = sig + '#' + onlineSig;
+            renderMembers();
+            updateCounts();
+            paintOnlineStates();
+          }
+        } catch (e) {}
+      }
+
+      function startPolling() {
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(async () => {
+          await beat();
+          await pollMessages();
+          await pollProfiles();
+          await pollMisc();
+        }, 6000);
+      }
+
+      function stopPolling() {
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = null;
+        hbOnlineIds = new Set();
+        profileSig = '';
+        lastBeat = 0;
+      }
+
       function leaveLobby() {
         try { if (rtChannel) sb.removeChannel(rtChannel); } catch (e) {}
         rtChannel = null;
         authedUser = null; authSession = null; myProfileRow = null; activeAdminTarget = null;
+        stopPolling();
         realProfiles = []; realOnlineIds = new Set(); knownMsgIds = new Set(); msgCache = new Map();
-        oldestLoadedTs = null; noMoreHistory = false; presenceReady = false;
+        oldestLoadedTs = null; newestTs = null; noMoreHistory = false; presenceReady = false;
+        fakeUsers = others.slice();
         users = fakeUsers.slice();
         const lf = document.getElementById('local-feed'); if (lf) lf.innerHTML = '';
         const df = document.getElementById('dynamic-feed'); if (df) df.innerHTML = '';
@@ -2581,6 +2710,7 @@
         renderMembers();
         updateCounts();
         applyMuteUi();
+        updateAdminUi();
         await loadProfiles();
         renderMyBar();
         renderMembers();
@@ -2588,7 +2718,8 @@
         applyMuteUi();
         await loadInitialMessages();
         await loadAnnouncement();
-        subscribeRealtime();
+        await subscribeRealtime();
+        startPolling();
         const feedEl = document.getElementById('chat-feed');
         if (feedEl) requestAnimationFrame(() => { feedEl.scrollTop = feedEl.scrollHeight; });
       }
@@ -2867,6 +2998,36 @@
           const { error } = await sb.from('profiles').update({ device_id: null }).eq('id', activeAdminTarget.uuid);
           if (error) { toast('Action failed: ' + error.message); return; }
           toast('Device reset for ' + activeAdminTarget.name + '.');
+        });
+      })();
+
+      // ----- admin: one tap unbinds every account from its device -----
+      function updateAdminUi() {
+        const isAdmin = !!(myProfileRow && myProfileRow.is_admin);
+        const row = document.getElementById('admin-row');
+        if (row) row.hidden = !isAdmin;
+        const swRow = document.getElementById('sw-admin-reset');
+        if (swRow) swRow.hidden = !isAdmin;
+      }
+
+      async function resetAllDevices(btn) {
+        if (!myProfileRow || !myProfileRow.is_admin) return;
+        if (!window.confirm('Unbind every account from its device? Everyone (including you) can then sign in on any device once.')) return;
+        const old = btn.innerHTML;
+        btn.disabled = true;
+        btn.textContent = 'Resetting...';
+        const { error } = await sb.from('profiles').update({ device_id: null }).gte('created_at', '1970-01-01');
+        btn.disabled = false;
+        btn.innerHTML = old;
+        if (error) { toast('Reset failed: ' + error.message); return; }
+        try { await sb.rpc('bind_device', { p_device: getDeviceId() }); } catch (e) {}
+        toast('All devices reset. Everyone can sign in again.');
+      }
+
+      (function initResetAllDevices() {
+        ['btn-reset-all-devices', 'btn-reset-all-devices-m'].forEach((id) => {
+          const btn = document.getElementById(id);
+          if (btn) btn.addEventListener('click', () => resetAllDevices(btn));
         });
       })();
 
