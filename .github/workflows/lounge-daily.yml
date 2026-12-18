@@ -15,6 +15,10 @@ on:
         description: "Spread posts over N minutes (0 = post back to back)"
         required: false
         default: "180"
+      days:
+        description: "Keep video posts this many days, older ones get deleted"
+        required: false
+        default: "3"
 
 permissions:
   contents: read
@@ -380,3 +384,141 @@ jobs:
           main().catch((e) => { console.error('[post] fatal', e); process.exit(1); });
           POSTJS
           node /tmp/post.mjs
+      - name: Prune videos older than retention
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          RETENTION_DAYS: ${{ github.event.inputs.days || '3' }}
+        run: |
+          cat > /tmp/clean.mjs <<'CLEANJS'
+          // Auto cleanup for the lounge: runs on a schedule (every 3 days by default).
+          //   1. video posts older than RETENTION_DAYS are removed for good: their playable copy,
+          //      their poster and the message row itself (so no dead player is left in the room)
+          //   2. originals in `daily` that were already published are cleared (unpublished ones are kept)
+          //   3. playback files in `videos/` that no message points to any more are cleared
+          //
+          // Env: RETENTION_DAYS (default 3), DRY_RUN=1 to only print, CLEAN_DAILY=0 / CLEAN_ORPHANS=0 to skip a step.
+          const SB = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+          const KEY = (process.env.SUPABASE_SERVICE_KEY || '').trim();
+          const BUCKET = process.env.DAILY_BUCKET || 'daily';
+          const DAYS = Math.max(0, Number(process.env.RETENTION_DAYS || 3));
+          const DRY = String(process.env.DRY_RUN || '') === '1';
+          const CLEAN_DAILY = String(process.env.CLEAN_DAILY || '1') !== '0';
+          const CLEAN_ORPHANS = String(process.env.CLEAN_ORPHANS || '1') !== '0';
+
+          const H = { apikey: KEY, Authorization: 'Bearer ' + KEY };
+          const VIDEO_RE = /\.(mp4|mov|m4v|webm|ogg|ogv)$/i;
+          const KEEP_ALWAYS = new Set(['posted-index.json', '.emptyFolderPlaceholder']);
+          const log = (...a) => console.log('[clean]', ...a);
+          const baseOf = (n) => (String(n).replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40)) || 'clip';
+
+          if (!SB || !KEY) { console.error('missing SUPABASE_URL / SUPABASE_SERVICE_KEY'); process.exit(1); }
+
+          async function api(p, init = {}) {
+            const res = await fetch(SB + p, { ...init, headers: { ...H, ...(init.headers || {}) } });
+            const text = await res.text();
+            if (!res.ok) throw new Error(`${init.method || 'GET'} ${p} -> ${res.status} ${text.slice(0, 200)}`);
+            if (!text) return null;
+            try { return JSON.parse(text); } catch { return text; }
+          }
+
+          async function listFolder(bucket, prefix) {
+            const rows = await api(`/storage/v1/object/list/${bucket}`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ prefix, limit: 1000, offset: 0 })
+            });
+            return (rows || []).filter((o) => o && o.id && o.name && !o.name.endsWith('/'));
+          }
+
+          async function removeObjects(bucket, prefixes) {
+            if (!prefixes.length) return 0;
+            for (let i = 0; i < prefixes.length; i += 50) {
+              const chunk = prefixes.slice(i, i + 50);
+              await api(`/storage/v1/object/${bucket}`, {
+                method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ prefixes: chunk })
+              });
+            }
+            return prefixes.length;
+          }
+
+          const storagePath = (u) => {
+            const m = String(u || '').match(/\/object\/public\/videos\/(.+)$/);
+            return m ? m[1] : null;
+          };
+
+          async function main() {
+            const now = Date.now();
+            const cutoff = now - DAYS * 86400000;
+            log(`retention: ${DAYS} day(s), cutoff ${new Date(cutoff).toISOString()}`);
+
+            const posts = (await api('/rest/v1/messages?select=id,created_at,kind,video_url,poster_url&kind=eq.video&limit=5000')) || [];
+            log('video posts in db:', posts.length);
+
+            const publishedBases = new Set();
+            posts.forEach((r) => {
+              const m = String(r.video_url || '').match(/\/videos\/auto\/(.+)\.mp4$/);
+              if (m) publishedBases.add(m[1].replace(/-\d{10,}-[0-9a-f]{6}$/, ''));
+            });
+
+            const old = posts.filter((r) => r.created_at && Date.parse(r.created_at) < cutoff);
+            log('posts older than retention:', old.length);
+
+            const oldFiles = [];
+            for (const r of old) {
+              [r.video_url, r.poster_url].forEach((u) => { const p = storagePath(u); if (p) oldFiles.push(p); });
+            }
+
+            if (DRY) {
+              log('[dry] would delete', old.length, 'old post(s) and', oldFiles.length, 'file(s)');
+              old.slice(0, 10).forEach((r) => log('  -', r.created_at, r.video_url));
+            } else if (old.length) {
+              const n = await removeObjects('videos', oldFiles);
+              log('deleted', n, 'old playback/poster file(s)');
+              for (let i = 0; i < old.length; i += 50) {
+                const ids = old.slice(i, i + 50).map((r) => r.id).join(',');
+                await api(`/rest/v1/messages?id=in.(${ids})`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
+              }
+              log('deleted', old.length, 'old post(s) from messages');
+            }
+
+            // originals in `daily` that were already published
+            if (CLEAN_DAILY) {
+              const files = await listFolder(BUCKET, '');
+              const videos = files.filter((f) => VIDEO_RE.test(f.name));
+              const posted = videos.filter((f) => publishedBases.has(baseOf(f.name)));
+              log('videos in daily:', videos.length, '| already posted:', posted.length);
+              if (!posted.length) log('nothing to clear in daily');
+              else if (DRY) log('[dry] would clear from daily:', posted.map((f) => f.name).join(', '));
+              else {
+                const n = await removeObjects(BUCKET, posted.map((f) => f.name));
+                log('cleared', n, 'published original(s) from daily');
+              }
+            }
+
+            // playback leftovers nothing points at any more
+            if (CLEAN_ORPHANS) {
+              const liveRows = (await api('/rest/v1/messages?select=video_url,poster_url&kind=eq.video&limit=5000')) || [];
+              const live = new Set();
+              liveRows.forEach((r) => [r.video_url, r.poster_url].forEach((u) => { const p = storagePath(u); if (p) live.add(p); }));
+              const objs = await listFolder('videos', 'auto/');
+              const orphans = objs.filter((o) => {
+                if (KEEP_ALWAYS.has(o.name)) return false;
+                return !live.has('auto/' + o.name);
+              });
+              log('playback objects:', objs.length, '| orphans:', orphans.length);
+              if (!orphans.length) log('no orphan playback files');
+              else if (DRY) log('[dry] would clear orphans:', orphans.map((o) => o.name).join(', '));
+              else {
+                const n = await removeObjects('videos', orphans.map((o) => 'auto/' + o.name));
+                log('cleared', n, 'orphan playback file(s)');
+              }
+            }
+
+            log('done');
+          }
+
+          main().catch((e) => { console.error('[clean] fatal', e); process.exit(1); });
+          CLEANJS
+          node /tmp/clean.mjs
