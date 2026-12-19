@@ -1943,7 +1943,6 @@
           <button type="button" data-user-id="${u.id}" class="font-title text-title-sm shrink-0 ${u.online ? 'text-light-on-surface' : 'text-light-on-surface-variant'} hover:text-light-primary cursor-pointer" data-design-text-token="title-sm">${u.name}</button>
           ${offlineTag}
           <span class="text-body-sm text-light-on-surface-variant truncate flex-1 min-w-0" data-design-text-token="body-sm">${metaHTML(u.city, u.role)}</span>
-          <span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0" data-design-text-token="mono-sm">${t}</span>
         </div>`;
       }
 
@@ -2299,7 +2298,6 @@
           '<button type="button" data-user-id="' + escHtml(u.id) + '" class="pname font-title text-title-sm shrink-0 ' + nameCls + ' hover:text-light-primary cursor-pointer" data-design-text-token="title-sm">' + escHtml(u.name) + (mine ? ' (me)' : '') + '</button>' +
           '<span class="poff px-1.5 py-0.5 rounded bg-light-surface-container-high text-light-on-surface-variant font-label text-label-md"' + (online ? ' hidden' : '') + '>Offline</span>' +
           '<span class="pmeta text-body-sm text-light-on-surface-variant truncate flex-1 min-w-0" data-design-text-token="body-sm">' + metaHTML(u.city, u.role) + '</span>' +
-          '<span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0" data-design-text-token="mono-sm">' + escHtml(time) + '</span>' +
           '</div>';
 
         let bodyHtml = '';
