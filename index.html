@@ -1701,63 +1701,63 @@
         }, 100);
       }
 
-      function openVideoPlayer(title, thumb, duration, author, src) {
-        playerTitle.textContent = title;
-        playerAuthor.textContent = `Posted by ${author}`;
-        playerDuration.textContent = duration;
-        isPlaying = true;
-        playerPlayIcon.textContent = 'pause';
-        clearInterval(fakeTimer);
+      // 用纯 JS 造的浮层播放器：不依赖 <dialog>、不依赖任何 CSS 类，老手机也能开
+      function playClip(src, author, title) {
+        if (!src) return;
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483000;background:rgba(8,10,12,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;-webkit-overflow-scrolling:touch';
+        const bar = document.createElement('div');
+        bar.style.cssText = 'width:100%;max-width:900px;display:flex;align-items:center;justify-content:space-between;gap:10px;color:#fff;font:14px/1.4 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;margin:0 0 8px 0';
+        const label = document.createElement('span');
+        label.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+        label.textContent = 'Posted by ' + (author || 'a member');
+        const right = document.createElement('span');
+        right.style.cssText = 'display:flex;align-items:center;gap:8px;flex:0 0 auto';
+        const open = document.createElement('a');
+        open.href = src; open.target = '_blank'; open.rel = 'noopener';
+        open.textContent = 'Open';
+        open.style.cssText = 'color:#fff;background:rgba(255,255,255,.18);padding:6px 12px;border-radius:999px;text-decoration:none;font-size:13px';
+        const close = document.createElement('button');
+        close.type = 'button'; close.setAttribute('aria-label', 'Close player');
+        close.textContent = '\u00d7';
+        close.style.cssText = 'color:#fff;background:rgba(255,255,255,.18);border:0;width:34px;height:34px;border-radius:999px;font-size:20px;line-height:1;cursor:pointer';
+        right.appendChild(open); right.appendChild(close);
+        bar.appendChild(label); bar.appendChild(right);
 
-        playerModal.showModal();
-        if (src) {
-          playerImg.classList.add('hidden');
-          playerImg.style.animation = 'none';
-          playerFakeControls.classList.add('hidden');
-          playerVideo.classList.remove('hidden');
-          const stage = document.getElementById('player-stage');
-          const fitStage = () => {
-            const vw = playerVideo.videoWidth;
-            const vh = playerVideo.videoHeight;
-            if (!vw || !vh) return;
-            const maxW = Math.min(stage.clientWidth || window.innerWidth - 32, 900);
-            const maxH = Math.round(window.innerHeight * 0.72);
-            let w = maxW;
-            let h = Math.round((maxW * vh) / vw);
-            if (h > maxH) { h = maxH; w = Math.round((maxH * vw) / vh); }
-            playerVideo.style.width = w + 'px';
-            playerVideo.style.height = h + 'px';
-            stage.style.width = w + 'px';
-            stage.style.height = h + 'px';
-            stage.style.minHeight = '0';
-          };
-          playerVideo.addEventListener('loadedmetadata', fitStage, { once: true });
-          playerVideo.addEventListener('error', () => {
-            toast('This clip will not play on this device\'s browser.');
-          }, { once: true });
-          const openLink = document.getElementById('player-open-link');
-          if (openLink) { openLink.href = src; openLink.classList.remove('hidden'); }
-          playerVideo.src = src;
-          if (thumb) playerVideo.setAttribute('poster', thumb); else playerVideo.removeAttribute('poster');
-          // 不要在设 src 之后再 load()（会把正在起的播放打断，表现就是"一点声音都没有"）
-          const tryPlay = () => {
-            const pr = playerVideo.play();
-            if (pr && pr.catch) pr.catch(() => {
-              // 系统不允许自动播放：等能播了再试一次；还不行就提示点一下播放键
-              playerVideo.addEventListener('canplay', () => { playerVideo.play().catch(() => {}); }, { once: true });
-              setTimeout(() => { if (playerVideo.paused) toast('Tap the play button on the video.'); }, 1200);
-            });
-          };
-          requestAnimationFrame(() => setTimeout(tryPlay, 40));
-        } else {
-          playerVideo.classList.add('hidden');
-          playerVideo.pause();
-          playerVideo.removeAttribute('src');
-          playerImg.classList.remove('hidden');
-          playerFakeControls.classList.remove('hidden');
-          playerImg.src = thumb;
-          startFakePlayback(duration);
-        }
+        const v = document.createElement('video');
+        v.setAttribute('playsinline', '');
+        v.setAttribute('webkit-playsinline', '');
+        v.setAttribute('x5-playsinline', '');
+        v.setAttribute('controls', '');
+        v.setAttribute('preload', 'auto');
+        v.controls = true;
+        v.style.cssText = 'display:block;width:auto;height:auto;max-width:100%;max-height:76vh;background:#000';
+        if (title) v.setAttribute('title', title);
+        v.src = src;
+
+        wrap.appendChild(bar); wrap.appendChild(v);
+        document.body.appendChild(wrap);
+        const kill = () => {
+          try { v.pause(); } catch (e) {}
+          v.removeAttribute('src');
+          try { v.load(); } catch (e) {}
+          if (wrap.parentNode) wrap.parentNode.removeChild(wrap);
+        };
+        close.addEventListener('click', kill);
+        wrap.addEventListener('click', (e) => { if (e.target === wrap) kill(); });
+        const hint = document.createElement('div');
+        hint.style.cssText = 'display:none;color:#fff;font:14px/1.5 -apple-system,sans-serif;text-align:center;padding:16px;max-width:320px';
+        hint.textContent = 'This browser cannot play the clip here. Tap Open above to play it in the system player.';
+        wrap.appendChild(hint);
+        v.addEventListener('error', () => { hint.style.display = 'block'; }, { once: true });
+        const kick = () => { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); };
+        kick();
+        v.addEventListener('loadeddata', () => { if (v.paused) kick(); }, { once: true });
+      }
+
+      function openVideoPlayer(title, thumb, duration, author, src) {
+        if (!src) { toast('This clip has no video file attached.'); return; }
+        playClip(src, author, title);
       }
 
       document.getElementById('btn-close-player').addEventListener('click', () => {
