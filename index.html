@@ -1714,23 +1714,37 @@
           playerVideo.classList.remove('hidden');
           const stage = document.getElementById('player-stage');
           const fitStage = () => {
-            if (!playerVideo.videoWidth || !playerVideo.videoHeight) return;
-            stage.style.aspectRatio = playerVideo.videoWidth + ' / ' + playerVideo.videoHeight;
+            const vw = playerVideo.videoWidth;
+            const vh = playerVideo.videoHeight;
+            if (!vw || !vh) return;
+            const maxW = Math.min(stage.clientWidth || window.innerWidth - 32, 900);
+            const maxH = Math.round(window.innerHeight * 0.72);
+            let w = maxW;
+            let h = Math.round((maxW * vh) / vw);
+            if (h > maxH) { h = maxH; w = Math.round((maxH * vw) / vh); }
+            playerVideo.style.width = w + 'px';
+            playerVideo.style.height = h + 'px';
+            stage.style.width = w + 'px';
+            stage.style.height = h + 'px';
             stage.style.minHeight = '0';
           };
           playerVideo.addEventListener('loadedmetadata', fitStage, { once: true });
+          playerVideo.addEventListener('error', () => {
+            toast('This clip will not play on this device\'s browser.');
+          }, { once: true });
           playerVideo.src = src;
           playerVideo.setAttribute('poster', thumb || '');
           try { playerVideo.currentTime = 0; } catch (err) {}
           try { playerVideo.load(); } catch (err) {}
-          const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-          if (isIOS && typeof playerVideo.webkitEnterFullscreen === 'function') {
-            // iPhone/iPad：直接交给系统播放器，避免内嵌播放出现"只有声音没画面"
-            playerVideo.webkitEnterFullscreen();
-          } else {
-            const kick = () => { playerVideo.play().catch(() => {}); };
-            requestAnimationFrame(() => setTimeout(kick, 30));
-          }
+          const kick = () => { playerVideo.play().catch(() => {}); };
+          requestAnimationFrame(() => setTimeout(kick, 30));
+          // 兜底：如果 1.2 秒后还在响但拿不到画面尺寸（老系统解码不了内嵌视频），
+          // 就交给系统播放器，至少保证能看到画面
+          setTimeout(() => {
+            if (!playerVideo.videoWidth && typeof playerVideo.webkitEnterFullscreen === 'function') {
+              try { playerVideo.webkitEnterFullscreen(); } catch (err) {}
+            }
+          }, 1200);
         } else {
           playerVideo.classList.add('hidden');
           playerVideo.pause();
