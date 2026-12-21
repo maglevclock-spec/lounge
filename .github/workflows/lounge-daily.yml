@@ -244,12 +244,20 @@ jobs:
             }
           }
 
+          // 不使用的作者国籍：中国大陆的人设一律不发帖/不评论
+          const BLOCKED_COUNTRIES = new Set(['CN', 'CHN', 'CHINA', 'PRC', '中国']);
+          function isBlockedProfile(r) {
+            const c = String((r && r.country) || '').trim().toUpperCase();
+            if (BLOCKED_COUNTRIES.has(c)) return true;
+            return /[\u4e00-\u9fa5]/.test(String((r && r.nickname) || '')); // 兜底：中文名也不要
+          }
+
           let personaPool = null;
           async function pickPersona() {
             if (!personaPool) {
-              const rows = await api('/rest/v1/profiles?select=id,nickname&limit=1000');
+              const rows = await api('/rest/v1/profiles?select=id,nickname,country&limit=1000');
               const want = new Set(PERSONA_NAMES.map((n) => n.toLowerCase()));
-              personaPool = (rows || []).filter((r) => want.has(String(r.nickname || '').toLowerCase()));
+              personaPool = (rows || []).filter((r) => want.has(String(r.nickname || '').toLowerCase()) && !isBlockedProfile(r));
               log('persona pool:', personaPool.length);
             }
             if (!personaPool.length) throw new Error('no persona profiles found - run setup/create-personas.mjs first');
