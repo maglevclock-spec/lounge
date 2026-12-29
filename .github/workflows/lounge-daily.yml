@@ -19,6 +19,14 @@ on:
         description: "Keep video posts this many days, older ones get deleted"
         required: false
         default: "3"
+      perrun:
+        description: "Max videos this run (blank = default 3)"
+        required: false
+        default: ""
+      quota:
+        description: "Max videos per day (blank = default 25)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -41,6 +49,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           MAX_PER_RUN: ${{ github.event.inputs.count || '0' }}
           SPREAD_MINUTES: ${{ github.event.inputs.spread || '180' }}
+          DROPBOX_TOKEN: ${{ secrets.DROPBOX_TOKEN }}
+          PER_RUN: ${{ github.event.inputs.perrun || '3' }}
+          QUOTA_PER_DAY: ${{ github.event.inputs.quota || '25' }}
           JITTER_MAX: ${{ github.event_name == 'schedule' && '240' || '0' }}
         run: |
           cat > /tmp/post.mjs <<'POSTJS'
@@ -68,6 +79,14 @@ jobs:
           const INDEX_KEY = 'auto/posted-index.json';
           // after a clip is posted, drop the original from `daily` so the bucket does not fill up
           const AUTO_DELETE = String(process.env.AUTO_DELETE || '1') !== '0';
+          // Dropbox 作为素材仓库：每次运行取几条，发成功才删原件
+          const DBX_TOKEN = (process.env.DROPBOX_TOKEN || '').trim();
+          const QUOTA_PER_DAY = Math.max(0, Number(process.env.QUOTA_PER_DAY || 25)); // 一天最多发几条
+          const PER_RUN = Math.max(0, Number(process.env.PER_RUN || 3));               // 每次运行最多发几条
+          const DRY = String(process.env.DRY_RUN || '0') === '1';
+          // Google Drive 作为素材仓库（服务账号授权，配置存在 Supabase 的 app_config 表里）
+          const GSA_RAW = (process.env.GDRIVE_SA_JSON || '').trim();
+          const GFOLDER_ENV = (process.env.GDRIVE_FOLDER_ID || '').trim();
 
           const PERSONA_NAMES = ["Matteo Brooks","Amara Pereira","Shi Tinglan","Amelia Dubois","Theo Adeyemi","Ingrid Ferreira","Leila Tan","Hugo Wagner","Tiago Ferreira","Liam Okafor","Yuto Shimizu","Lin Wuqiu","Lucas Walsh","Jaehyun Jung","Amelia Volkov","Oliver Schmidt","Freya Almeida","Joao Girard","Vincent Bennett","Julien Rossi","Cao Yingzhen","Joao Ford","Jiwoo Kim","Nia Patel","Wang Qinghe","Mei Sasaki","Maya Walsh","Hua Yingzhen","Felix Novak","Su Yingchuan","Minjun Park","Mio Nakajima","Vincent Novak","Sora Takahashi","Alexei Bianchi","Liam Hartley","Eva Pereira","Haruto Nakamura","Hugo Meyer","Zhao Shutong","Kwame Moreau","Joao Wagner","Feng Qinghe","Samuel Girard","Yusuf Delgado","Nora Tan","Freya O'Connor","Haneul Choi","Ada Rostova","Yang Chuci","Yerin Kang","Doyun Cho","Kaito Ishikawa","Seoyeon Lee","Adam Kowalski","Yu Shutong","Pierre Walsh","Clara Bianchi","Dmitri Hartley","Wu Qiuchi","Samuel Silva","Dmitri Adeyemi","Devon Castro","Sofia Hayes","Adam Lim","Yui Kobayashi","Theo Tan","Diego Moreno","Vincent Castro","Zou Yinan","Julien Patel","Julia Khalil","Jonas Ferreira","Nikolai Coleman","Lena Bennett","Somin Yoon","Oliver Lim","Leon Bianchi","Eva Roux","Nicolas Rostova","Koharu Inoue","Saskia Dubois","Lars Marino","Andre Moreau","Anders Roux","Saskia Castro","Taeyang Jang","Chloe Delgado","Alexei Larsen","Eunji Lim","Ananya Novak","Henrik Pereira","Xu Mubai","Maya O'Connor · 2","Sun Wuqiu","Ingrid Pereira · 2","Liam Tan · 2","Hugo Morgan","Joao Larsen","Zhang Yichuan","Matteo Kowalski","Amelia Nilsson","Sun Wudao","Julien Novak","Li Yingzhen","He Shiyu","Zheng Changge","Marcus Nguyen","Elena Delgado","Amelia Moreno","Zou Qiuchi","Anders Mensah","Darius Vargas","Freya Berg","Leila Roux","Nadia Weber","Lucia Adeyemi","Zheng Chuci","Tao Zhaoyu","Samuel Roux","Noah Dubois","Lorenzo Wagner","Felix O'Connor","Hugo Larsen","Hugo Tan · 2","Maya Vargas · 2","Zou Mubai","Freya Ricci","Antoine Dubois","Saskia Tran","Yara Dubois","Chloe Brooks","Saskia Lim","Dou Yanru","Valeria Khalil","Ren Watanabe","Theo Hassan","Souta Ito","Riku Yamamoto","Cao Yanxi","Dmitri Dubois","Adam Rossi","Lorenzo Lindqvist","Julia Sharma","Zara Almeida","Ananya Girard","Zhao Qinghe","Chloe Tan","Joao Walsh","Maya Larsen","Yang Yanru","Elena Pereira","Zou Ziang","Daiki Ogawa","Tiago Tran","Jiang Shutong","Priya O'Connor","Darius Petrova","Vincent Rostova","Omar Larsen","Zhang Guizhou","Nicolas Santos","Wang Qinghuan","Sofia Marino","Kenta Abe","Yara Berg","Sofia Hartley","Shi Bailu","Diego Hartley","Zara Nguyen","Zhang Zhixia","Ingrid Vargas","Chen Shiguang","Camila Girard","Aoi Fujimoto","Julien Lindqvist","Valeria Costa","Henrik Almeida","Henrik Tran","Liam Patel","Chloe Novak","Kwame Iyer","Nora Weber","Amara Rostova · 2","Marcus Bennett","Mateo Volkov","Takumi Endo","Tiago Bianchi","Nadia Weber · 2","Hina Mori","Andre Patel","Nikolai Tan","Dmitri Vargas","Tao Shiyu","Ingrid Morgan","Nikolai Wagner","Zara Dubois","Yuna Kato","Camila Nwosu","Zhu Chuci","Clara Almeida","Diego Ford","Liam Wagner","Chen Mubai","Sofia Weber","Rafael Marino","Rania Marino","Xu Yuan","Shui Jiangwan","Felix Meyer","Kofi Adeyemi","Rin Matsuda","Adam Santos","Elena Volkov","Kofi Lindqvist","Sakura Ono","Nao Hasegawa","Anders Walsh · 2","Ingrid Roux","Zhang Yingzhen","Chen Qinghe","Elias Mensah","Aisha Patel","Yang Yingzhen","Han Qinghe","Xie Qinghe","Yusuf Silva","Mateo Rossi","Amelia Wagner","Shi Zhixia","Lorenzo Santos","Wu Nanqiao","Anders Fischer","Ada Mensah","Omar Rostova","Eva Silva","Rania Vance","Lucas Silva · 2","Freya Ferreira","Chen Shiyu","Andre Berg","Lars Volkov · 2","Leila Coleman","Zhou Bingwen","Lin Tinglan","Lorenzo Larsen","Dou Huaijin","Zheng Ziang"];
 
@@ -113,6 +132,150 @@ jobs:
             const file = path.join('/tmp', 'posted-index.json');
             fs.writeFileSync(file, JSON.stringify([...set].sort()));
             await uploadObject('videos', INDEX_KEY, file, 'application/json');
+          }
+
+          // ---------- Dropbox (素材仓库) ----------
+          const DBX_API = 'https://api.dropboxapi.com/2';
+          const DBX_CONTENT = 'https://content.dropboxapi.com/2';
+
+          async function dbx(pathname, body) {
+            const res = await fetch(DBX_API + pathname, {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + DBX_TOKEN, 'Content-Type': 'application/json' },
+              body: JSON.stringify(body || {})
+            });
+            const text = await res.text();
+            if (!res.ok) throw new Error('dropbox ' + pathname + ' -> ' + res.status + ' ' + text.slice(0, 200));
+            return text ? JSON.parse(text) : null;
+          }
+
+          async function dbxListVideos() {
+            if (!DBX_TOKEN) return [];
+            const out = [];
+            let res = await dbx('/files/list_folder', { path: '', recursive: true, limit: 500, include_deleted: false });
+            const push = (entries) => {
+              for (const e of entries || []) {
+                if (e['.tag'] === 'file' && VIDEO_RE.test(e.name || '')) out.push({ path: e.path_lower, name: e.name, size: e.size || 0 });
+              }
+            };
+            push(res.entries);
+            let cursor = res.cursor;
+            let guard = 0;
+            while (res.has_more && guard < 20) {
+              res = await dbx('/files/list_folder/continue', { cursor });
+              push(res.entries);
+              cursor = res.cursor;
+              guard += 1;
+            }
+            out.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+            return out;
+          }
+
+          async function dbxDownload(entry, dest) {
+            const res = await fetch(DBX_CONTENT + '/files/download', {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + DBX_TOKEN, 'Dropbox-API-Arg': JSON.stringify({ path: entry.path }) }
+            });
+            if (!res.ok) throw new Error('dropbox download ' + res.status);
+            const buf = Buffer.from(await res.arrayBuffer());
+            fs.writeFileSync(dest, buf);
+            return buf.length;
+          }
+
+          async function dbxDelete(entry) {
+            await dbx('/files/delete_v2', { path: entry.path });
+          }
+
+          // ---------- Google Drive (素材仓库) ----------
+          let gTokenCache = null;
+          function b64url(input) {
+            return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+          }
+
+          async function gdriveConfig() {
+            if (GSA_RAW && GFOLDER_ENV) {
+              try { return { sa: JSON.parse(GSA_RAW), folder: GFOLDER_ENV }; } catch (e) { log('bad GDRIVE_SA_JSON:', String(e).slice(0, 100)); }
+            }
+            // 授权文件放在私有桶 config 里，网页和外人读不到，只有 service key 能取
+            try {
+              const res = await fetch(`${SB}/storage/v1/object/config/gdrive.json`, { headers: H });
+              if (!res.ok) throw new Error('config ' + res.status);
+              const cfg = await res.json();
+              if (cfg && cfg.sa && cfg.folder) {
+                const sa = typeof cfg.sa === 'string' ? JSON.parse(cfg.sa) : cfg.sa;
+                return { sa, folder: String(cfg.folder).trim() };
+              }
+            } catch (e) { log('gdrive config not set:', String(e).slice(0, 140)); }
+            return null;
+          }
+
+          async function gdriveToken(sa) {
+            if (gTokenCache && gTokenCache.exp > Date.now() + 60000) return gTokenCache.token;
+            const now = Math.floor(Date.now() / 1000);
+            const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+            const claim = b64url(JSON.stringify({
+              iss: sa.client_email,
+              scope: 'https://www.googleapis.com/auth/drive',
+              aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+              iat: now,
+              exp: now + 3600
+            }));
+            const unsigned = header + '.' + claim;
+            const signer = crypto.createSign('RSA-SHA256');
+            signer.update(unsigned);
+            const jwt = unsigned + '.' + b64url(signer.sign(sa.private_key));
+            const res = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + jwt
+            });
+            const text = await res.text();
+            if (!res.ok) throw new Error('gdrive token ' + res.status + ' ' + text.slice(0, 200));
+            const tok = JSON.parse(text).access_token;
+            gTokenCache = { token: tok, exp: Date.now() + 3300000 };
+            return tok;
+          }
+
+          async function gdriveList(token, folder) {
+            const q = `'${folder}' in parents and trashed = false and mimeType contains 'video/'`;
+            const url = 'https://www.googleapis.com/drive/v3/files?pageSize=500&orderBy=name&fields=' +
+              encodeURIComponent('files(id,name,size,modifiedTime)') + '&q=' + encodeURIComponent(q);
+            const res = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
+            const text = await res.text();
+            if (!res.ok) throw new Error('gdrive list ' + res.status + ' ' + text.slice(0, 200));
+            const files = (JSON.parse(text).files || []).filter((f) => VIDEO_RE.test(f.name || ''));
+            files.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+            return files;
+          }
+
+          async function gdriveDownload(token, file, dest) {
+            const res = await fetch('https://www.googleapis.com/drive/v3/files/' + file.id + '?alt=media', {
+              headers: { Authorization: 'Bearer ' + token }
+            });
+            if (!res.ok) throw new Error('gdrive download ' + res.status);
+            const buf = Buffer.from(await res.arrayBuffer());
+            fs.writeFileSync(dest, buf);
+            return buf.length;
+          }
+
+          async function gdriveDelete(token, file) {
+            const res = await fetch('https://www.googleapis.com/drive/v3/files/' + file.id, {
+              method: 'DELETE', headers: { Authorization: 'Bearer ' + token }
+            });
+            if (!res.ok && res.status !== 404) throw new Error('gdrive delete ' + res.status);
+          }
+
+          // 今天（北京时间）已经发了几条视频
+          async function postedTodayCount() {
+            const now = Date.now();
+            const off = 8 * 3600 * 1000;
+            const d = new Date(now + off);
+            d.setUTCHours(0, 0, 0, 0);
+            const start = new Date(d.getTime() - off).toISOString();
+            try {
+              const rows = await api('/rest/v1/messages?select=id&kind=eq.video&created_at=gte.' + encodeURIComponent(start));
+              return (rows || []).length;
+            } catch (e) { log('quota check failed:', String(e).slice(0, 120)); return 0; }
           }
 
           async function listPending() {
@@ -275,6 +438,57 @@ jobs:
               '-movflags', '+faststart', out], { stdio: 'ignore' });
           }
 
+          // 核心：本地文件 -> 转码 -> 截帧 -> 英文标题 -> 上传 -> 发帖
+          async function publishClip(localFile, name, dir) {
+            const mp4 = path.join(dir, 'clip.mp4');
+            try {
+              transcode(localFile, mp4);
+            } catch (e) {
+              log('transcode failed, using original:', String(e).slice(0, 120));
+              fs.copyFileSync(localFile, mp4);
+            }
+            if (!fs.existsSync(mp4) || fs.statSync(mp4).size < 1024) throw new Error('transcode produced no file');
+
+            const dur = probeDuration(mp4);
+            if (!dur) throw new Error('cannot read video duration');
+
+            const marks = [0.15, 0.45, 0.75].map((f) => Math.max(0.4, dur * f));
+            const frames = marks.map((t, i) => { const f = path.join(dir, `f${i}.jpg`); frame(mp4, t, f); return f; });
+            const coverFile = path.join(dir, 'cover.jpg');
+            frame(mp4, Math.max(0.5, dur * 0.3), coverFile);
+
+            log('asking gemini about', name);
+            let copy;
+            try {
+              copy = await describe(frames);
+            } catch (e) {
+              log('gemini failed, fallback copy:', String(e).slice(0, 160));
+              copy = { title: 'A short clip from today', caption: 'Shot this on the way home. Nothing staged, just how the light was.' };
+            }
+
+            if (DRY) {
+              log('[dry run] would post:', name, '|', copy.title);
+              return { persona: { id: 'dry', nickname: 'dry' }, copy };
+            }
+
+            const cover = await uploadObject('videos', `auto/${Date.now()}-${crypto.randomBytes(4).toString('hex')}.jpg`, coverFile, 'image/jpeg');
+            const persona = await pickPersona();
+            const base = path.basename(name, path.extname(name)).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'clip';
+            const videoUrl = await uploadObject('videos', `auto/${base}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp4`, mp4, 'video/mp4');
+
+            await api('/rest/v1/messages', {
+              method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+              body: JSON.stringify({
+                user_id: persona.id, kind: 'video', body: '', video_url: videoUrl,
+                video_title: copy.title, video_caption: copy.caption,
+                video_duration: mmss(dur), poster_url: cover
+              })
+            });
+            log('posted as', persona.nickname, '|', copy.title);
+            return { persona, copy };
+          }
+
+          // 来源一：Supabase 的 daily 桶（手动上传的片子）
           async function postOne(item) {
             const name = item.name;
             const dir = fs.mkdtempSync(path.join('/tmp', 'lounge-'));
@@ -285,47 +499,8 @@ jobs:
               const bytes = await download(name, local);
               if (!bytes) throw new Error('empty file');
 
-              // browser friendly mp4; the original file in `daily` is left untouched
-              const mp4 = path.join(dir, 'clip.mp4');
-              try {
-                transcode(local, mp4);
-              } catch (e) {
-                log('transcode failed, using original:', String(e).slice(0, 120));
-                fs.copyFileSync(local, mp4);
-              }
-              if (!fs.existsSync(mp4) || fs.statSync(mp4).size < 1024) throw new Error('transcode produced no file');
-
-              const dur = probeDuration(mp4);
-              if (!dur) throw new Error('cannot read video duration');
-
-              const marks = [0.15, 0.45, 0.75].map((f) => Math.max(0.4, dur * f));
-              const frames = marks.map((t, i) => { const f = path.join(dir, `f${i}.jpg`); frame(mp4, t, f); return f; });
-              const coverFile = path.join(dir, 'cover.jpg');
-              frame(mp4, Math.max(0.5, dur * 0.3), coverFile);
-
-              log('asking gemini about', name);
-              let copy;
-              try {
-                copy = await describe(frames);
-              } catch (e) {
-                log('gemini failed, fallback copy:', String(e).slice(0, 160));
-                copy = { title: 'A short clip from today', caption: 'Shot this on the way home. Nothing staged, just how the light was.' };
-              }
-
-              const cover = await uploadObject('videos', `auto/${Date.now()}-${crypto.randomBytes(4).toString('hex')}.jpg`, coverFile, 'image/jpeg');
-              const persona = await pickPersona();
-              const base = path.basename(name, path.extname(name)).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'clip';
-              const videoUrl = await uploadObject('videos', `auto/${base}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp4`, mp4, 'video/mp4');
-
-              await api('/rest/v1/messages', {
-                method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' },
-                body: JSON.stringify({
-                  user_id: persona.id, kind: 'video', body: '', video_url: videoUrl,
-                  video_title: copy.title, video_caption: copy.caption,
-                  video_duration: mmss(dur), poster_url: cover
-                })
-              });
-              log('posted as', persona.nickname, '|', copy.title);
+              const res = await publishClip(local, name, dir);
+              if (DRY) return true;
 
               if (AUTO_DELETE) {
                 try {
@@ -336,8 +511,51 @@ jobs:
                   log('deleted original from', BUCKET + '/', name);
                 } catch (e) { log('could not delete original (kept):', String(e).slice(0, 120)); }
               }
+              await addComments(res.persona.id, res.copy.title, res.copy.caption);
+              return true;
+            } finally {
+              fs.rmSync(dir, { recursive: true, force: true });
+            }
+          }
 
-              await addComments(persona.id, copy.title, copy.caption);
+          // 来源一：Google Drive 素材仓库（发成功才删原件）
+          async function postDriveOne(token, file) {
+            const dir = fs.mkdtempSync(path.join('/tmp', 'lounge-'));
+            try {
+              const ext = path.extname(file.name || '.mov').toLowerCase() || '.mov';
+              const local = path.join(dir, 'source' + ext);
+              log('gdrive ->', file.name);
+              const bytes = await gdriveDownload(token, file, local);
+              if (!bytes) throw new Error('empty file');
+
+              const res = await publishClip(local, file.name, dir);
+              if (DRY) return true;
+
+              await gdriveDelete(token, file);
+              log('deleted from gdrive:', file.name);
+              await addComments(res.persona.id, res.copy.title, res.copy.caption);
+              return true;
+            } finally {
+              fs.rmSync(dir, { recursive: true, force: true });
+            }
+          }
+
+          // 来源二：Dropbox 素材仓库（发成功才删原件）
+          async function postDropboxOne(entry) {
+            const dir = fs.mkdtempSync(path.join('/tmp', 'lounge-'));
+            try {
+              const ext = path.extname(entry.name || '.mov').toLowerCase() || '.mov';
+              const local = path.join(dir, 'source' + ext);
+              log('dropbox ->', entry.path);
+              const bytes = await dbxDownload(entry, local);
+              if (!bytes) throw new Error('empty file');
+
+              const res = await publishClip(local, entry.name, dir);
+              if (DRY) return true;
+
+              await dbxDelete(entry);
+              log('deleted from dropbox:', entry.path);
+              await addComments(res.persona.id, res.copy.title, res.copy.caption);
               return true;
             } finally {
               fs.rmSync(dir, { recursive: true, force: true });
@@ -351,16 +569,54 @@ jobs:
               await wait(ms);
             }
 
-            const index = await loadIndex();
-            const all = await listPending();
-            const pending = all.filter((i) => !index.has(i.name));
-            log('videos in daily:', all.length, '| already posted:', all.length - pending.length, '| to post now:', pending.length);
-            if (!pending.length) { log('nothing new to post'); return; }
+            // 每天配额：先算今天已经发了几条
+            const todayAlready = await postedTodayCount();
+            let budget = Math.max(0, QUOTA_PER_DAY - todayAlready);
+            if (PER_RUN > 0) budget = Math.min(budget, PER_RUN);
+            if (MAX > 0) budget = Math.min(budget, MAX);
+            log('posts today:', todayAlready, '/ quota', QUOTA_PER_DAY, '| this run budget:', budget);
+            if (budget <= 0) { log('daily quota reached, nothing to do'); return; }
 
-            const queue = MAX > 0 ? pending.slice(0, MAX) : pending;
+            // 队列：先 Google Drive，再 Dropbox，最后 daily 桶
+            const queue = [];
 
-            // one run can handle the whole batch: spread it evenly across the window (default off),
-            // so a single click is enough instead of needing a clock that fires every few minutes
+            const gcfg = await gdriveConfig();
+            let gtoken = null;
+            if (gcfg) {
+              try {
+                gtoken = await gdriveToken(gcfg.sa);
+                const files = await gdriveList(gtoken, gcfg.folder);
+                log('gdrive videos waiting:', files.length);
+                for (const f of files.slice(0, budget)) queue.push({ source: 'gdrive', file: f });
+              } catch (e) {
+                log('gdrive failed:', String(e).slice(0, 200));
+              }
+            }
+
+            if (DBX_TOKEN && queue.length < budget) {
+              try {
+                const videos = await dbxListVideos();
+                log('dropbox videos waiting:', videos.length);
+                for (const v of videos.slice(0, budget - queue.length)) queue.push({ source: 'dropbox', entry: v });
+              } catch (e) {
+                log('dropbox list failed:', String(e).slice(0, 160));
+              }
+            }
+
+            const left = budget - queue.length;
+            if (left > 0) {
+              try {
+                const index = await loadIndex();
+                const all = await listPending();
+                const pending = all.filter((i) => !index.has(i.name));
+                log('videos in daily:', all.length, '| already posted:', all.length - pending.length, '| taking:', Math.min(left, pending.length));
+                for (const item of pending.slice(0, left)) queue.push({ source: 'bucket', item });
+              } catch (e) { log('bucket list failed:', String(e).slice(0, 160)); }
+            }
+
+            if (!queue.length) { log('nothing new to post'); return; }
+
+            // 一次运行把这几条均匀铺开
             let stepMs = 0;
             if (SPREAD_MIN > 0 && queue.length > 1) {
               stepMs = Math.min((SPREAD_MIN * 60000) / queue.length, 45 * 60000);
@@ -369,6 +625,7 @@ jobs:
             }
 
             let done = 0;
+            let index = null;
             for (let i = 0; i < queue.length; i++) {
               if (i > 0) {
                 const ms = stepMs > 0
@@ -377,14 +634,26 @@ jobs:
                 log('next clip in', Math.round(ms / 60000), 'min');
                 await wait(ms);
               }
-              const item = queue[i];
+              const job = queue[i];
               try {
-                await postOne(item);
-                index.add(item.name);
-                await saveIndex(index);
-                done += 1;
+                if (job.source === 'gdrive') {
+                  await postDriveOne(gtoken, job.file);
+                  done += 1;
+                } else if (job.source === 'dropbox') {
+                  await postDropboxOne(job.entry);
+                  done += 1;
+                } else {
+                  await postOne(job.item);
+                  if (!DRY) {
+                    if (!index) index = await loadIndex();
+                    index.add(job.item.name);
+                    await saveIndex(index);
+                  }
+                  done += 1;
+                }
               } catch (e) {
-                log('failed', item.name, '->', String(e).slice(0, 200));
+                const label = job.source === 'gdrive' ? job.file.name : (job.source === 'dropbox' ? job.entry.path : job.item.name);
+                log('failed', label, '->', String(e).slice(0, 200));
               }
             }
             log(`done, posted ${done} of ${queue.length}`);
