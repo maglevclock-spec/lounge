@@ -302,8 +302,41 @@ jobs:
             return buf.length;
           }
 
-          // 服务账号只是“编辑者”，直接 DELETE 会 403；先试真删，不行就丢进回收站（对编辑者有效）
+          // 服务账号只是“编辑者”，Google 不让它删除或进回收站，但允许它移动文件。
+          // 所以发布成功后，优先把文件挪进文件夹内的归档子文件夹（名字含 已发 / used / done / posted）。
+          let G_ARCHIVE = null;
+          let G_QUEUE_FOLDER = null;
+
+          async function gdriveFindArchive(token, folder) {
+            const fields = encodeURIComponent('files(id,name)');
+            const q = encodeURIComponent(`'${folder}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`);
+            try {
+              const j = await gdriveJson(token, 'https://www.googleapis.com/drive/v3/files?pageSize=50&fields=' + fields + '&q=' + q);
+              const hit = (j.files || []).find((f) => /已发|used|done|posted|archive/i.test(f.name || ''));
+              if (hit) { log('drive archive folder:', hit.name, '|', hit.id); return hit.id; }
+              log('drive archive folder: none - add a subfolder named 已发 inside Lounge to keep the queue clean');
+            } catch (e) {
+              log('drive archive lookup failed:', String(e).slice(0, 130));
+            }
+            return null;
+          }
+
           async function gdriveDelete(token, file) {
+            if (G_ARCHIVE) {
+              try {
+                const qs = `addParents=${encodeURIComponent(G_ARCHIVE)}&removeParents=${encodeURIComponent(G_QUEUE_FOLDER || '')}&supportsAllDrives=true`;
+                const res = await fetch(`https://www.googleapis.com/drive/v3/files/${file.id}?${qs}`, {
+                  method: 'PATCH',
+                  headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+                  body: '{}'
+                });
+                if (res.ok) { log('drive: moved to archive', file.name); return true; }
+                log('drive move ->', res.status, String((await res.text()).slice(0, 120)));
+              } catch (e) {
+                log('drive move error:', String(e).slice(0, 120));
+              }
+            }
+
             try {
               const res = await fetch('https://www.googleapis.com/drive/v3/files/' + file.id +
                 '?supportsAllDrives=true', { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
@@ -320,6 +353,14 @@ jobs:
               if (res.ok || res.status === 404) { log('drive: moved to trash', file.name); return true; }
               log('drive trash returned', res.status, String((await res.text()).slice(0, 120)));
             } catch (e) { log('drive trash error:', String(e).slice(0, 120)); }
+
+            // 三种都失败时打出权限细节，便于定位
+            try {
+              const j = await gdriveJson(token, 'https://www.googleapis.com/drive/v3/files/' + file.id +
+                '?fields=' + encodeURIComponent('capabilities,owners(emailAddress)') + '&supportsAllDrives=true');
+              log('drive rights:', JSON.stringify(j.capabilities || {}).slice(0, 220),
+                '| owner:', ((j.owners || [{}])[0] || {}).emailAddress || '?');
+            } catch (e) { log('drive rights lookup failed:', String(e).slice(0, 120)); }
             return false;
           }
 
@@ -688,6 +729,8 @@ jobs:
               try {
                 gtoken = await gdriveToken(gcfg.sa);
                 await gdriveFolderInfo(gtoken, gcfg.folder);
+                G_QUEUE_FOLDER = gcfg.folder;
+                G_ARCHIVE = await gdriveFindArchive(gtoken, gcfg.folder);
                 const idx = await getIndex();
                 const files = (await gdriveList(gtoken, gcfg.folder)).filter((f) => !idx.has('drive:' + f.id));
                 log('gdrive videos waiting:', files.length);
@@ -908,4 +951,3 @@ jobs:
           main().catch((e) => { console.error('[clean] fatal', e); process.exit(1); });
           CLEANJS
           node /tmp/clean.mjs
-#（注：内容由AI生成）
