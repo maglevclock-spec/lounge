@@ -7,24 +7,24 @@ on:
     - cron: "*/10 * * * *"
   workflow_dispatch:
     inputs:
-      count:
-        description: "How many videos this run (0 = all pending)"
-        required: false
-        default: "0"
-      spread:
-        description: "Spread posts over N minutes (0 = post back to back)"
-        required: false
-        default: "180"
-      days:
-        description: "Keep video posts this many days, older ones get deleted"
-        required: false
-        default: "3"
-      perrun:
-        description: "Max videos this run (blank = default 3)"
+      quota:
+        description: "每天最多发几条（填一次就记住；留空=沿用上次）"
         required: false
         default: ""
-      quota:
-        description: "Max videos per day (blank = default 25)"
+      perrun:
+        description: "每次运行最多发几条（留空=沿用上次）"
+        required: false
+        default: ""
+      spread:
+        description: "同一轮多条时铺开多少分钟（留空=沿用上次）"
+        required: false
+        default: ""
+      days:
+        description: "帖子保留几天（留空=沿用上次）"
+        required: false
+        default: ""
+      count:
+        description: "这次总共发几条，0=不限（留空=沿用上次）"
         required: false
         default: ""
 
@@ -47,11 +47,13 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          MAX_PER_RUN: ${{ github.event.inputs.count || '0' }}
-          SPREAD_MINUTES: ${{ github.event.inputs.spread || '180' }}
+          MAX_PER_RUN: ${{ github.event.inputs.count }}
+          SPREAD_MINUTES: ${{ github.event.inputs.spread }}
           DROPBOX_TOKEN: ${{ secrets.DROPBOX_TOKEN }}
-          PER_RUN: ${{ github.event.inputs.perrun || '3' }}
-          QUOTA_PER_DAY: ${{ github.event.inputs.quota || '25' }}
+          PER_RUN: ${{ github.event.inputs.perrun }}
+          QUOTA_PER_DAY: ${{ github.event.inputs.quota }}
+          RETENTION_DAYS: ${{ github.event.inputs.days }}
+          SAVE_SETTINGS: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
           JITTER_MAX: ${{ github.event_name == 'schedule' && '240' || '0' }}
         run: |
           cat > /tmp/post.mjs <<'POSTJS'
@@ -72,7 +74,7 @@ jobs:
           const MAX = Math.max(0, Number(process.env.MAX_PER_RUN || 0)); // 0 = no limit
           const MODEL = (process.env.GEMINI_MODEL || '').trim();
           const GEMINI_BASE = (process.env.GEMINI_BASE || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
-          const SPREAD_MIN = Math.max(0, Number(process.env.SPREAD_MINUTES || 0)); // spread all clips over this window
+          let SPREAD_MIN = Math.max(0, Number(process.env.SPREAD_MINUTES || 180)); // spread all clips over this window
           const GAP = [20, 60];
           const JITTER = Math.max(0, Number(process.env.JITTER_MAX || 0));
           const INDEX_KEY = 'auto/posted-index.json';
@@ -80,8 +82,8 @@ jobs:
           const AUTO_DELETE = String(process.env.AUTO_DELETE || '1') !== '0';
           // Dropbox 作为素材仓库：每次运行取几条，发成功才删原件
           const DBX_TOKEN = (process.env.DROPBOX_TOKEN || '').trim();
-          const QUOTA_PER_DAY = Math.max(0, Number(process.env.QUOTA_PER_DAY || 25)); // 一天最多发几条
-          const PER_RUN = Math.max(0, Number(process.env.PER_RUN || 3));               // 每次运行最多发几条
+          let QUOTA_PER_DAY = 25;   // 一天最多发几条（可被保存的设置覆盖）
+          let PER_RUN = 3;          // 每次运行最多发几条
           const DRY = String(process.env.DRY_RUN || '0') === '1';
           // Google Drive 作为素材仓库（服务账号授权，配置存在 Supabase 的 app_config 表里）
           const GSA_RAW = (process.env.GDRIVE_SA_JSON || '').trim();
@@ -362,6 +364,62 @@ jobs:
                 '| owner:', ((j.owners || [{}])[0] || {}).emailAddress || '?');
             } catch (e) { log('drive rights lookup failed:', String(e).slice(0, 120)); }
             return false;
+          }
+
+
+          // ---------- 可保存的设置（GitHub 页面填一次，以后每次自动按它跑） ----------
+          const SETTINGS_KEY = 'settings.json';
+          const SAVE_SETTINGS = String(process.env.SAVE_SETTINGS || '') === '1';
+
+          async function loadSettings() {
+            try {
+              const res = await fetch(`${SB}/storage/v1/object/config/${SETTINGS_KEY}?t=${Date.now()}`, { headers: H });
+              if (!res.ok) return {};
+              const j = await res.json();
+              return (j && typeof j === 'object') ? j : {};
+            } catch { return {}; }
+          }
+
+          async function saveSettings(obj) {
+            try {
+              const res = await fetch(`${SB}/storage/v1/object/config/${SETTINGS_KEY}`, {
+                method: 'POST',
+                headers: { ...H, 'Content-Type': 'application/json', 'x-upsert': 'true', 'cache-control': 'no-store' },
+                body: JSON.stringify(obj)
+              });
+              if (res.ok) log('settings saved ->', JSON.stringify(obj));
+              else log('settings save returned', res.status, String((await res.text()).slice(0, 120)));
+            } catch (e) {
+              log('settings save error:', String(e).slice(0, 120));
+            }
+          }
+
+          // 页面上的输入框（留空=不覆盖）；填了就记住，供之后定时运行使用
+          const INPUT_FIELDS = {
+            quota: 'QUOTA_PER_DAY',
+            perrun: 'PER_RUN',
+            spread: 'SPREAD_MINUTES',
+            days: 'RETENTION_DAYS',
+            count: 'MAX_PER_RUN'
+          };
+
+          async function applySettings() {
+            const stored = await loadSettings();
+            const given = {};
+            for (const [key, envKey] of Object.entries(INPUT_FIELDS)) {
+              const raw = String(process.env[envKey] || '').trim();
+              if (raw !== '') given[key] = Number(raw);
+            }
+            const eff = { ...stored, ...given };
+            const num = (v, d) => (v === undefined || v === null || Number.isNaN(Number(v)) ? d : Number(v));
+            if (eff.quota !== undefined) QUOTA_PER_DAY = Math.max(0, num(eff.quota, 25));
+            if (eff.perrun !== undefined) PER_RUN = Math.max(0, num(eff.perrun, 3));
+            if (eff.spread !== undefined) SPREAD_MIN = Math.max(0, num(eff.spread, 180));
+            if (Object.keys(given).length && SAVE_SETTINGS) await saveSettings(eff);
+            log('settings in use:', JSON.stringify({
+              quotaPerDay: QUOTA_PER_DAY, perRun: PER_RUN, spreadMinutes: SPREAD_MIN, keepDays: eff.days
+            }));
+            return eff;
           }
 
           // 今天（北京时间）已经发了几条视频
@@ -704,6 +762,7 @@ jobs:
           }
 
           async function main() {
+            await applySettings();
             if (JITTER > 0) {
               const ms = Math.floor(Math.random() * JITTER * 1000);
               log(`waiting ${Math.round(ms / 60000)} min before starting (human-like jitter)`);
@@ -818,7 +877,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          RETENTION_DAYS: ${{ github.event.inputs.days || '3' }}
+          RETENTION_DAYS: ${{ github.event.inputs.days }}
         run: |
           cat > /tmp/clean.mjs <<'CLEANJS'
           // Auto cleanup for the lounge: runs on a schedule (every 3 days by default).
@@ -831,7 +890,7 @@ jobs:
           const SB = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
           const KEY = (process.env.SUPABASE_SERVICE_KEY || '').trim();
           const BUCKET = process.env.DAILY_BUCKET || 'daily';
-          const DAYS = Math.max(0, Number(process.env.RETENTION_DAYS || 3));
+          let DAYS = Math.max(0, Number(String(process.env.RETENTION_DAYS || '').trim() || 3));
           const DRY = String(process.env.DRY_RUN || '') === '1';
           const CLEAN_DAILY = String(process.env.CLEAN_DAILY || '1') !== '0';
           const CLEAN_ORPHANS = String(process.env.CLEAN_ORPHANS || '1') !== '0';
@@ -877,7 +936,21 @@ jobs:
             return m ? m[1] : null;
           };
 
+          // 保留天数优先用页面输入的，其次用保存的设置，最后默认 3 天
+          async function loadKeepDays() {
+            const raw = String(process.env.RETENTION_DAYS || '').trim();
+            if (raw !== '') return DAYS;
+            try {
+              const res = await fetch(`${SB}/storage/v1/object/config/settings.json?t=${Date.now()}`, { headers: H });
+              if (!res.ok) return DAYS;
+              const j = await res.json();
+              if (j && j.days !== undefined && !Number.isNaN(Number(j.days))) return Math.max(0, Number(j.days));
+            } catch { /* ignore */ }
+            return DAYS;
+          }
+
           async function main() {
+            DAYS = await loadKeepDays();
             const now = Date.now();
             const cutoff = now - DAYS * 86400000;
             log(`retention: ${DAYS} day(s), cutoff ${new Date(cutoff).toISOString()}`);
