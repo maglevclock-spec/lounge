@@ -303,11 +303,25 @@ jobs:
             return buf.length;
           }
 
+          // 服务账号只是“编辑者”，直接 DELETE 会 403；先试真删，不行就丢进回收站（对编辑者有效）
           async function gdriveDelete(token, file) {
-            const res = await fetch('https://www.googleapis.com/drive/v3/files/' + file.id, {
-              method: 'DELETE', headers: { Authorization: 'Bearer ' + token }
-            });
-            if (!res.ok && res.status !== 404) throw new Error('gdrive delete ' + res.status);
+            try {
+              const res = await fetch('https://www.googleapis.com/drive/v3/files/' + file.id +
+                '?supportsAllDrives=true', { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+              if (res.ok || res.status === 404) { log('drive: removed', file.name, '(delete)'); return true; }
+              log('drive delete returned', res.status, '- trying trash instead');
+            } catch (e) { log('drive delete error:', String(e).slice(0, 120)); }
+
+            try {
+              const res = await fetch('https://www.googleapis.com/drive/v3/files/' + file.id + '?supportsAllDrives=true', {
+                method: 'PATCH',
+                headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ trashed: true })
+              });
+              if (res.ok || res.status === 404) { log('drive: moved to trash', file.name); return true; }
+              log('drive trash returned', res.status, String((await res.text()).slice(0, 120)));
+            } catch (e) { log('drive trash error:', String(e).slice(0, 120)); }
+            return false;
           }
 
           // 今天（北京时间）已经发了几条视频
@@ -577,7 +591,7 @@ jobs:
               if (DRY) return true;
 
               await gdriveDelete(token, file);
-              log('deleted from gdrive:', file.name);
+              log('cleared from gdrive folder:', file.name);
               await addComments(res.persona.id, res.copy.title, res.copy.caption);
               return true;
             } finally {
@@ -624,6 +638,8 @@ jobs:
 
             // 队列：先 Google Drive，再 Dropbox，最后 daily 桶
             const queue = [];
+            let index = null;
+            const getIndex = async () => { if (!index) index = await loadIndex(); return index; };
 
             const gcfg = await gdriveConfig();
             let gtoken = null;
@@ -631,7 +647,8 @@ jobs:
               try {
                 gtoken = await gdriveToken(gcfg.sa);
                 await gdriveFolderInfo(gtoken, gcfg.folder);
-                const files = await gdriveList(gtoken, gcfg.folder);
+                const idx = await getIndex();
+                const files = (await gdriveList(gtoken, gcfg.folder)).filter((f) => !idx.has('drive:' + f.id));
                 log('gdrive videos waiting:', files.length);
                 for (const f of files.slice(0, budget)) queue.push({ source: 'gdrive', file: f });
               } catch (e) {
@@ -671,7 +688,6 @@ jobs:
             }
 
             let done = 0;
-            let index = null;
             for (let i = 0; i < queue.length; i++) {
               if (i > 0) {
                 const ms = stepMs > 0
@@ -684,6 +700,11 @@ jobs:
               try {
                 if (job.source === 'gdrive') {
                   await postDriveOne(gtoken, job.file);
+                  if (!DRY) {
+                    const idx = await getIndex();
+                    idx.add('drive:' + job.file.id);
+                    await saveIndex(idx);
+                  }
                   done += 1;
                 } else if (job.source === 'dropbox') {
                   await postDropboxOne(job.entry);
@@ -691,9 +712,9 @@ jobs:
                 } else {
                   await postOne(job.item);
                   if (!DRY) {
-                    if (!index) index = await loadIndex();
-                    index.add(job.item.name);
-                    await saveIndex(index);
+                    const idx = await getIndex();
+                    idx.add(job.item.name);
+                    await saveIndex(idx);
                   }
                   done += 1;
                 }
