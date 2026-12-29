@@ -77,6 +77,9 @@ jobs:
           let SPREAD_MIN = Math.max(0, Number(process.env.SPREAD_MINUTES || 180)); // spread all clips over this window
           const GAP = [20, 60];
           const JITTER = Math.max(0, Number(process.env.JITTER_MAX || 0));
+          // 车道：drive = 只处理 Google Drive 队列（按天配额 + 铺开节奏）；bucket = 只处理 Supabase daily 桶（一次性全发）
+          const SOURCE_MODE = (process.env.SOURCE_MODE || 'drive').toLowerCase() === 'bucket' ? 'bucket' : 'drive';
+          const BUCKET_GAP = [3, 8]; // bucket 车道两条之间的间隔（秒）
           const INDEX_KEY = 'auto/posted-index.json';
           // after a clip is posted, drop the original from `daily` so the bucket does not fill up
           const AUTO_DELETE = String(process.env.AUTO_DELETE || '1') !== '0';
@@ -776,20 +779,26 @@ jobs:
               await wait(ms);
             }
 
-            // 每天配额：先算今天已经发了几条
-            const todayAlready = await postedTodayCount();
-            let budget = Math.max(0, QUOTA_PER_DAY - todayAlready);
-            if (PER_RUN > 0) budget = Math.min(budget, PER_RUN);
-            if (MAX > 0) budget = Math.min(budget, MAX);
-            log('posts today:', todayAlready, '/ quota', QUOTA_PER_DAY, '| this run budget:', budget);
-            if (budget <= 0) { log('daily quota reached, nothing to do'); return; }
+            log('source mode:', SOURCE_MODE);
+            let budget = 9999;
+            if (SOURCE_MODE === 'drive') {
+              // 每天配额：先算今天已经发了几条
+              const todayAlready = await postedTodayCount();
+              budget = Math.max(0, QUOTA_PER_DAY - todayAlready);
+              if (PER_RUN > 0) budget = Math.min(budget, PER_RUN);
+              if (MAX > 0) budget = Math.min(budget, MAX);
+              log('posts today:', todayAlready, '/ quota', QUOTA_PER_DAY, '| this run budget:', budget);
+              if (budget <= 0) { log('daily quota reached, nothing to do'); return; }
+            } else {
+              log('bucket lane: posting every pending clip in this run, quota ignored');
+            }
 
             // 队列：先 Google Drive，再 Dropbox，最后 daily 桶
             const queue = [];
             let index = null;
             const getIndex = async () => { if (!index) index = await loadIndex(); return index; };
 
-            const gcfg = await gdriveConfig();
+            const gcfg = SOURCE_MODE === 'drive' ? await gdriveConfig() : null;
             let gtoken = null;
             if (gcfg) {
               try {
@@ -806,7 +815,7 @@ jobs:
               }
             }
 
-            if (DBX_TOKEN && queue.length < budget) {
+            if (SOURCE_MODE === 'drive' && DBX_TOKEN && queue.length < budget) {
               try {
                 const videos = await dbxListVideos();
                 log('dropbox videos waiting:', videos.length);
@@ -817,7 +826,7 @@ jobs:
             }
 
             const left = budget - queue.length;
-            if (left > 0) {
+            if (left > 0 && SOURCE_MODE === 'bucket') {
               try {
                 const index = await loadIndex();
                 const all = await listPending();
@@ -831,7 +840,7 @@ jobs:
 
             // 一次运行把这几条均匀铺开
             let stepMs = 0;
-            if (SPREAD_MIN > 0 && queue.length > 1) {
+            if (SOURCE_MODE === 'drive' && SPREAD_MIN > 0 && queue.length > 1) {
               stepMs = Math.min((SPREAD_MIN * 60000) / queue.length, 45 * 60000);
               stepMs = Math.max(stepMs, 60000);
               log('spreading', queue.length, 'clips over', Math.round((stepMs * (queue.length - 1)) / 60000), 'min');
@@ -840,9 +849,10 @@ jobs:
             let done = 0;
             for (let i = 0; i < queue.length; i++) {
               if (i > 0) {
+                const gap = SOURCE_MODE === 'bucket' ? BUCKET_GAP : GAP;
                 const ms = stepMs > 0
                   ? Math.round(stepMs * (0.85 + Math.random() * 0.3))
-                  : (GAP[0] * 1000 + Math.random() * (GAP[1] - GAP[0]) * 1000);
+                  : Math.round(gap[0] * 1000 + Math.random() * (gap[1] - gap[0]) * 1000);
                 log('next clip in', Math.round(ms / 60000), 'min');
                 await wait(ms);
               }
