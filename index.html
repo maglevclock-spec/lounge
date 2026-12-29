@@ -1763,8 +1763,17 @@
         v.addEventListener('loadeddata', () => { if (v.paused) kick(); }, { once: true });
       }
 
+      // iOS / iPadOS：点封面直接交给系统播放器播放，绕开页面内嵌播放（页面内播放时会被外层 App 叠角标）
+      const IOS_LIKE = /iPad|iPhone|iPod/.test(navigator.userAgent)
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
       function openVideoPlayer(title, thumb, duration, author, src) {
         if (!src) { toast('This clip has no video file attached.'); return; }
+        if (IOS_LIKE) {
+          const w = window.open(src, '_blank');
+          if (!w) location.href = src;
+          return;
+        }
         playClip(src, author, title);
       }
 
