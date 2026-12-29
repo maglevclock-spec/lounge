@@ -258,7 +258,7 @@ jobs:
 
           // 只看文件名后缀判断是不是视频，不依赖 Google 报的 mimeType（.mov 有时会被标成别的）
           async function gdriveList(token, folder) {
-            const FIELDS = encodeURIComponent('files(id,name,size,modifiedTime,mimeType,parents)');
+            const FIELDS = encodeURIComponent('files(id,name,size,createdTime,modifiedTime,mimeType,parents)');
             const head = 'https://www.googleapis.com/drive/v3/files?pageSize=500&fields=' + FIELDS + '&q=';
 
             let raw = [];
@@ -290,7 +290,14 @@ jobs:
               }
             }
 
-            vids.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+            // 先发先进：按文件进入 Drive 的时间排序（拿不到时间时退回文件名）
+            const when = (f) => String(f.createdTime || f.modifiedTime || '');
+            vids.sort((a, b) => {
+              const ta = when(a), tb = when(b);
+              if (ta && tb && ta !== tb) return ta < tb ? -1 : 1;
+              return String(a.name).localeCompare(String(b.name));
+            });
+            if (vids.length) log('queue order:', vids.slice(0, 6).map((f) => `${f.name}@${when(f).slice(0, 16)}`).join(' , '));
             return vids;
           }
 
