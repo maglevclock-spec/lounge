@@ -2215,7 +2215,7 @@
       let oldestLoadedTs = null;
       let noMoreHistory = false;
       let historyLoading = false;
-      const MSG_PAGE = 40;
+      const MSG_PAGE = 500;
 
       function escHtml(v) {
         return String(v == null ? '' : v).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -2455,13 +2455,6 @@
         if (!box) return;
         box.innerHTML = '';
         knownMsgIds = new Set(); msgCache = new Map(); oldestLoadedTs = null; noMoreHistory = false; feedLastDay = '';
-        const btn = document.createElement('button');
-        btn.type = 'button'; btn.id = 'btn-load-earlier';
-        btn.className = 'px-gutter-lg py-gutter-xs rounded-full border border-light-outline-variant text-light-on-surface-variant font-label text-label-md cursor-pointer';
-        btn.textContent = 'Load earlier messages';
-        btn.addEventListener('click', loadEarlierMessages);
-        box.appendChild(btn);
-
         const { data, error } = await sb.from('messages').select('*').order('created_at', { ascending: false }).limit(MSG_PAGE);
         if (error) { toast('Could not load messages: ' + error.message); return; }
         const rows = (data || []).slice().reverse();
